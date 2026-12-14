@@ -1,0 +1,41 @@
+name: 打包 APK
+
+on:
+  push:
+    paths:
+      - 'android/**'
+      - '.github/workflows/apk.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.9'
+
+      - name: Build
+        working-directory: android
+        run: gradle assembleRelease --no-daemon --stacktrace
+
+      - name: 发布到 Releases（latest）
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          cp android/app/build/outputs/apk/release/app-release.apk feitie.apk
+          gh release delete latest -y --cleanup-tag || true
+          gh release create latest feitie.apk \
+            --title "飞贴 APK（第 ${{ github.run_number }} 次打包）" \
+            --notes "下载 feitie.apk 安装。旧版可以直接覆盖安装。"
