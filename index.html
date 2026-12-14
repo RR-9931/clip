@@ -46,7 +46,8 @@ button[disabled]{opacity:.5}
 .item.open .txt{display:block}
 .item .meta{display:flex;align-items:center;gap:8px;margin-top:8px;font-size:13px;color:var(--ink2)}
 .item .meta .acts{margin-left:auto;display:flex;gap:6px}
-.item .meta button{padding:4px 10px;font-size:13px;border-radius:10px}
+.item .meta button{padding:4px 10px;font-size:13px;border-radius:10px;white-space:nowrap}
+.item .pic{display:block;max-width:100%;max-height:260px;border-radius:14px;background:var(--bg);min-height:60px;object-fit:contain}
 .item.fresh{border-color:var(--acc);box-shadow:0 0 0 2px var(--accSoft)}
 .tag{background:var(--accSoft);color:var(--ink);border-radius:8px;padding:0 6px;font-size:12px}
 .empty{text-align:center;color:var(--ink2);padding:40px 10px}
@@ -104,6 +105,8 @@ code{background:var(--bg);border:1px solid var(--line);border-radius:6px;padding
       <textarea id="ta" placeholder="打字，或者贴东西进来…"></textarea>
       <div class="row">
         <button id="bRead">📋 读剪贴板并发送</button>
+        <button id="bImg">🖼 发图片</button>
+        <input type="file" id="fImg" accept="image/*" hidden>
         <span class="grow"></span>
         <button class="pri" id="bSend">发送</button>
       </div>
@@ -172,16 +175,17 @@ code{background:var(--bg);border:1px solid var(--line);border-radius:6px;padding
 
 <script type="text/plain" id="pyw"># 飞贴 · Windows 自动同步 + Ctrl+Shift+V 云剪贴板
 # 电脑 copy → 自动飞去云端；手机/iPad copy 的 → 自动进电脑剪贴板，直接 Ctrl+V。
+# 图片也会飞：电脑截图/copy 图片 → 手机；手机的图片 → 电脑剪贴板（也存在 图片\飞贴 文件夹）。
 # Ctrl+Shift+V → 跳出最近 15 条云剪贴板，点一条（或按 1-9 / ↑↓ Enter）直接贴进正在打字的地方。
 # 只用 Python 自带的东西，不用 pip。用 pythonw 跑就没有黑窗口。
 # 开机自动跑：Win+R → 输入 shell:startup → 把这个文件放进去。
 # 纪录在 %APPDATA%\feitie\log.txt
 
-VERSION = "2.1"            # log 里会写这个版本号
+VERSION = "3.0"            # log 里会写这个版本号
 PAIR = "__PAIR__"          # 网页「设定」里下载的版本会自动填好
 DEVICE = "__DEV__"         # 这台电脑在列表里显示的名字
 
-import base64, json, os, sys, time, threading, queue, traceback, urllib.request, urllib.error
+import base64, hashlib, json, os, subprocess, sys, tempfile, time, threading, queue, traceback, urllib.request, urllib.error
 from datetime import datetime, timezone
 
 POLL_CLOUD = 2.0   # 几秒问一次云端
@@ -192,6 +196,7 @@ RECENT_N = 15
 LOG_DIR = os.path.join(os.environ.get("APPDATA") or os.path.expanduser("~"), "feitie")
 os.makedirs(LOG_DIR, exist_ok=True)
 LOG = os.path.join(LOG_DIR, "log.txt")
+PIC_DIR = os.path.join(os.path.expanduser("~"), "Pictures", "飞贴")
 
 
 def log(*a):
@@ -251,6 +256,7 @@ class Win:
         k.GlobalLock.argtypes = [w.HGLOBAL]; k.GlobalLock.restype = w.LPVOID
         k.GlobalUnlock.argtypes = [w.HGLOBAL]; k.GlobalUnlock.restype = w.BOOL
         k.GlobalFree.argtypes = [w.HGLOBAL]; k.GlobalFree.restype = w.HGLOBAL
+        k.GlobalSize.argtypes = [w.HGLOBAL]; k.GlobalSize.restype = ctypes.c_size_t
         k.CreateMutexW.argtypes = [w.LPVOID, w.BOOL, w.LPCWSTR]; k.CreateMutexW.restype = w.HANDLE
         self.u, self.k = u, k
         try:  # 高解析度屏幕不要糊
@@ -309,6 +315,57 @@ class Win:
         finally:
             self.u.CloseClipboard()
 
+    # --- 剪贴板图片（用 Windows 自带的 PowerShell） ---
+    CF_DIB = 8
+
+    def has_image(self):
+        return bool(self.u.IsClipboardFormatAvailable(self.CF_DIB)) and not self.u.IsClipboardFormatAvailable(self.CF_UNICODETEXT)
+
+    def image_hash(self):
+        if not self._open():
+            return None
+        try:
+            h = self.u.GetClipboardData(self.CF_DIB)
+            if not h:
+                return None
+            n = self.k.GlobalSize(h)
+            p = self.k.GlobalLock(h)
+            if not p:
+                return None
+            try:
+                return hashlib.md5(self.ct.string_at(p, n)).hexdigest()
+            finally:
+                self.k.GlobalUnlock(h)
+        finally:
+            self.u.CloseClipboard()
+
+    @staticmethod
+    def _ps(script, timeout=40):
+        enc = base64.b64encode(script.encode("utf-16-le")).decode()
+        r = subprocess.run(["powershell", "-NoProfile", "-STA", "-ExecutionPolicy", "Bypass", "-EncodedCommand", enc],
+                           capture_output=True, timeout=timeout, creationflags=0x08000000)
+        out = r.stdout.decode("utf-8", "replace").strip()
+        if r.returncode != 0 and not out:
+            raise RuntimeError("PowerShell 失败：" + r.stderr.decode("utf-8", "replace").strip()[:300])
+        return out
+
+    def export_image(self):
+        """剪贴板图片 → (bytes, mime, meta)；太大会缩到 2048、转 JPEG"""
+        d = tempfile.gettempdir()
+        png, jpg = os.path.join(d, "feitie_up.png"), os.path.join(d, "feitie_up.jpg")
+        q = lambda x: x.replace("'", "''")
+        out = self._ps(PS_EXPORT.replace("PNGPATH", q(png)).replace("JPGPATH", q(jpg)))
+        parts = out.split()
+        if len(parts) < 3:
+            raise RuntimeError("剪贴板没有图片（" + out[:80] + "）")
+        path, mime = (jpg, "image/jpeg") if parts[-3] == "jpg" else (png, "image/png")
+        with open(path, "rb") as f:
+            data = f.read()
+        return data, mime, f"{parts[-2]}×{parts[-1]} · {kb(len(data))}"
+
+    def set_image(self, path):
+        self._ps(PS_SET.replace("IMGPATH", path.replace("'", "''")))
+
     # --- 快捷键 / 视窗 ---
     def hotkey_loop(self, q):
         try:
@@ -358,6 +415,44 @@ class Win:
             return False
 
 
+def kb(n):
+    return f"{n / 1048576:.1f}MB" if n >= 1048576 else f"{n // 1024}KB"
+
+
+PS_EXPORT = r'''
+Add-Type -AssemblyName System.Windows.Forms, System.Drawing
+$img = [System.Windows.Forms.Clipboard]::GetImage()
+if ($img -eq $null) { Write-Output "none"; exit 0 }
+$w = $img.Width; $h = $img.Height
+$s = [Math]::Min(1.0, 2048.0 / [Math]::Max($w, $h))
+if ($s -lt 1) {
+  $nw = [int]($w * $s); $nh = [int]($h * $s)
+  $b = New-Object System.Drawing.Bitmap($nw, $nh)
+  $g = [System.Drawing.Graphics]::FromImage($b)
+  $g.InterpolationMode = 'HighQualityBicubic'
+  $g.DrawImage($img, 0, 0, $nw, $nh); $g.Dispose(); $img = $b
+}
+$png = 'PNGPATH'; $jpg = 'JPGPATH'
+$img.Save($png, [System.Drawing.Imaging.ImageFormat]::Png)
+if ((Get-Item $png).Length -gt 1500000) {
+  $codec = [System.Drawing.Imaging.ImageCodecInfo]::GetImageEncoders() | Where-Object { $_.MimeType -eq 'image/jpeg' }
+  $ep = New-Object System.Drawing.Imaging.EncoderParameters(1)
+  $ep.Param[0] = New-Object System.Drawing.Imaging.EncoderParameter([System.Drawing.Imaging.Encoder]::Quality, [long]85)
+  $img.Save($jpg, $codec, $ep)
+  Write-Output ("jpg " + $img.Width + " " + $img.Height)
+} else {
+  Write-Output ("png " + $img.Width + " " + $img.Height)
+}
+'''
+
+PS_SET = r'''
+Add-Type -AssemblyName System.Windows.Forms, System.Drawing
+$img = [System.Drawing.Image]::FromFile('IMGPATH')
+[System.Windows.Forms.Clipboard]::SetImage($img)
+$img.Dispose()
+'''
+
+
 # ---------- 云端 ----------
 class Cloud:
     def __init__(self, url, key, room, device):
@@ -388,6 +483,28 @@ class Cloud:
     def pull(self, since, limit=20):
         return self.rpc("clip_pull", {"p_key": self.room, "p_since": since, "p_limit": limit})
 
+    def push_image(self, data, mime, meta):
+        return self.rpc("clip_push_image", {"p_key": self.room, "p_data": base64.b64encode(data).decode(),
+                                            "p_mime": mime, "p_meta": meta, "p_device": self.device})
+
+    def blob(self, item_id):
+        rows = self.rpc("clip_blob", {"p_key": self.room, "p_id": item_id}) or []
+        if not rows:
+            raise RuntimeError("图片已经被删掉了")
+        return rows[0]["mime"], base64.b64decode(rows[0]["data"])
+
+
+def save_and_set_image(cloud, clip, it):
+    """下载云端图片 → 存到 图片\\飞贴 → 放进电脑剪贴板。回传存的路径"""
+    mime, data = cloud.blob(it["id"])
+    ext = {"image/png": "png", "image/gif": "gif", "image/webp": "webp"}.get(mime, "jpg")
+    os.makedirs(PIC_DIR, exist_ok=True)
+    path = os.path.join(PIC_DIR, f"feitie_{it['id']}.{ext}")
+    with open(path, "wb") as f:
+        f.write(data)
+    clip.set_image(path)
+    return path
+
 
 class Shared:
     """同步线程和弹窗共用的状态"""
@@ -395,6 +512,7 @@ class Shared:
         self.lock = threading.Lock()
         self.last_text = None
         self.last_seq = None
+        self.last_img = None  # 剪贴板图片的 hash
         self.recent = []      # 最新在前
 
     def merge(self, got):
@@ -436,6 +554,17 @@ def run(cloud, clip, sh, sleep=time.sleep, now=time.monotonic, loops=None):
                 cloud.push(t)
                 log("↑ 上传", repr(t[:40]))
                 next_cloud = 0.0   # 马上拉一次，让弹窗也看到
+            elif changed and clip.has_image():
+                h = clip.image_hash()
+                with sh.lock:
+                    new_img = h is not None and h != sh.last_img
+                    if new_img:
+                        sh.last_img = h
+                if new_img:
+                    data, mime, meta = clip.export_image()
+                    cloud.push_image(data, mime, meta)
+                    log("↑ 图片", meta)
+                    next_cloud = 0.0
             # 2) 云端有别台设备的新东西 → 放进剪贴板
             if now() >= next_cloud:
                 got = cloud.pull(last_id, 20) or []
@@ -443,14 +572,24 @@ def run(cloud, clip, sh, sleep=time.sleep, now=time.monotonic, loops=None):
                     last_id = max(int(x["id"]) for x in got)
                     sh.merge(got)
                     it = got[0]  # 只看最新那条；最新是自己发的就不动剪贴板
-                    with sh.lock:
-                        take = it.get("device") != cloud.device and it["content"] != sh.last_text
-                        if take:
-                            sh.last_text = it["content"]
-                    if take and clip.set(it["content"]):
+                    if it.get("kind") == "image":
+                        if it.get("device") != cloud.device:
+                            with sh.lock:
+                                sh.last_text = None
+                            path = save_and_set_image(cloud, clip, it)
+                            with sh.lock:
+                                sh.last_seq = clip.seq()
+                                sh.last_img = clip.image_hash()
+                            log("↓ 图片", it.get("device"), path)
+                    else:
                         with sh.lock:
-                            sh.last_seq = clip.seq()
-                        log("↓ 收到", it.get("device"), repr(it["content"][:40]))
+                            take = it.get("device") != cloud.device and it["content"] != sh.last_text
+                            if take:
+                                sh.last_text = it["content"]
+                        if take and clip.set(it["content"]):
+                            with sh.lock:
+                                sh.last_seq = clip.seq()
+                            log("↓ 收到", it.get("device"), repr(it["content"][:40]))
                 next_cloud = now() + POLL_CLOUD
             fails = 0
         except Exception as e:
@@ -557,6 +696,8 @@ class Popup:
         txt = it["content"].strip().replace("\r", "")
         lines = txt.split("\n")
         show = " ⏎ ".join(l.strip() for l in lines[:3])
+        if it.get("kind") == "image":
+            show = "🖼 图片  " + (it.get("meta") or "")
         if len(show) > 110:
             show = show[:110] + "…"
         t = tk.Label(body, text=show, bg=c["card"], fg=c["ink"], anchor="w", justify="left",
@@ -622,6 +763,23 @@ def popup_main(win, cloud, sh):
     state = {"target": None}
 
     def pick(it):
+        if it.get("kind") == "image":
+            target = state["target"]
+
+            def work():
+                try:
+                    with sh.lock:
+                        sh.last_text = None
+                    save_and_set_image(cloud, win, it)
+                    with sh.lock:
+                        sh.last_seq = win.seq()
+                        sh.last_img = win.image_hash()
+                    q.put(("paste", target))
+                    log("⇢ 贴上图片", it.get("device"), it.get("meta"))
+                except Exception as e:
+                    log("✗ 图片贴不到：", e)
+            threading.Thread(target=work, daemon=True).start()
+            return
         content = it["content"]
         with sh.lock:
             sh.last_text = content          # 不要被当成「电脑新 copy」再传上去
@@ -640,6 +798,10 @@ def popup_main(win, cloud, sh):
         try:
             while True:
                 cmd, hwnd = q.get_nowait()
+                if cmd == "paste":
+                    win.focus(hwnd)
+                    root.after(150, win.paste)
+                    continue
                 if cmd == "show":
                     state["target"] = hwnd
                     pop.c = THEMES[win.dark_mode()]
@@ -788,7 +950,7 @@ async function pull(full){
     fresh.forEach(x => freshIds.add(x.id));
     failN = 0; setPill('ok');
     if (full || got.length) render(new Set(got.map(x => x.id)), full);
-    if (fresh.length && cfg.auto && document.hasFocus()){
+    if (fresh.length && fresh[0].kind !== 'image' && cfg.auto && document.hasFocus()){
       if (await copyText(fresh[0].content)) toast('收到 ' + (fresh[0].device || '') + ' 的，已复制');
     }
   } catch(e){ failN++; setPill('err', e.message); }
@@ -807,18 +969,72 @@ async function send(text){
   await pull(false);
 }
 
+/* ---------- 图片 ---------- */
+const imgCache = {};   // id → {url, blob, mime}
+function blobToB64(b){ return new Promise((ok, no) => { const r = new FileReader(); r.onload = () => ok(String(r.result).split(',')[1]); r.onerror = no; r.readAsDataURL(b); }); }
+async function shrink(file){
+  if (file.type === 'image/gif' && file.size < 6e6) return {blob: file, mime: 'image/gif', meta: 'GIF · ' + kb(file.size)};
+  const bmp = await createImageBitmap(file);
+  const s = Math.min(1, 2048 / Math.max(bmp.width, bmp.height));
+  const w = Math.max(1, Math.round(bmp.width * s)), h = Math.max(1, Math.round(bmp.height * s));
+  const c = document.createElement('canvas'); c.width = w; c.height = h;
+  const g = c.getContext('2d'); g.fillStyle = '#fff'; g.fillRect(0, 0, w, h); g.drawImage(bmp, 0, 0, w, h);
+  const blob = await new Promise(ok => c.toBlob(ok, 'image/jpeg', 0.85));
+  return {blob, mime: 'image/jpeg', meta: w + '×' + h + ' · ' + kb(blob.size)};
+}
+function kb(n){ return n >= 1048576 ? (n / 1048576).toFixed(1) + 'MB' : Math.round(n / 1024) + 'KB'; }
+async function sendImage(file){
+  const r = await shrink(file);
+  await rpc('clip_push_image', {p_key: cfg.r, p_data: await blobToB64(r.blob), p_mime: r.mime, p_meta: r.meta, p_device: cfg.dev});
+  await pull(false);
+}
+async function loadImg(id){
+  if (imgCache[id]) return imgCache[id];
+  const rows = await rpc('clip_blob', {p_key: cfg.r, p_id: id});
+  if (!rows || !rows.length) throw new Error('图片已经被删掉了');
+  const bin = atob(rows[0].data); const u = new Uint8Array(bin.length);
+  for (let i = 0; i < bin.length; i++) u[i] = bin.charCodeAt(i);
+  const blob = new Blob([u], {type: rows[0].mime});
+  return imgCache[id] = {url: URL.createObjectURL(blob), blob, mime: rows[0].mime};
+}
+function pngOf(blob){
+  return createImageBitmap(blob).then(bmp => {
+    const c = document.createElement('canvas'); c.width = bmp.width; c.height = bmp.height;
+    c.getContext('2d').drawImage(bmp, 0, 0);
+    return new Promise(ok => c.toBlob(ok, 'image/png'));
+  });
+}
+async function copyImage(id){
+  // Safari 要在点的当下就把 Promise 交出去
+  const p = loadImg(id).then(x => pngOf(x.blob));
+  await navigator.clipboard.write([new ClipboardItem({'image/png': p})]);
+}
+function fillImages(){
+  document.querySelectorAll('img.pic[data-id]').forEach(im => {
+    if (im.src) return;
+    loadImg(+im.dataset.id).then(x => { im.src = x.url; }).catch(e => { im.alt = '✗ ' + e.message; });
+  });
+}
+
 /* ---------- 画面 ---------- */
 function render(newIds, full){
   const el = $('#list');
   if (!items.length){ el.innerHTML = '<div class="empty">还是空的。<br>在任何一台设备 copy 点东西，或者上面打字发送。</div>'; return; }
   el.innerHTML = items.map(x => {
     const mine = x.device === cfg.dev;
+    if (x.kind === 'image') {
+      return `<div class="card item${freshIds.has(x.id) ? ' fresh' : ''}${newIds && newIds.has(x.id) && !full ? ' new' : ''}" data-id="${x.id}">
+        <img class="pic" data-id="${x.id}" alt="图片载入中…">
+        <div class="meta"><span>${devIcon(x.device)} ${esc(x.device || '?')}${mine ? ' <span class="tag">这台</span>' : ''} · 🖼 ${esc(x.meta || '')} · ${ago(x.created_at)}</span>
+        <span class="acts"><button data-a="dl">下载</button><button data-a="del">删</button></span></div></div>`;
+    }
     const long = x.content.length > 300 || x.content.split('\n').length > 6;
     return `<div class="card item${openIds.has(x.id) ? ' open' : ''}${freshIds.has(x.id) ? ' fresh' : ''}${newIds && newIds.has(x.id) && !full ? ' new' : ''}" data-id="${x.id}">
       <div class="txt">${esc(x.content)}</div>
       <div class="meta"><span>${devIcon(x.device)} ${esc(x.device || '?')}${mine ? ' <span class="tag">这台</span>' : ''} · ${ago(x.created_at)}</span>
       <span class="acts">${long ? `<button data-a="open">${openIds.has(x.id) ? '收起' : '展开'}</button>` : ''}<button data-a="del">删</button></span></div></div>`;
   }).join('');
+  fillImages();
 }
 $('#list').addEventListener('click', async e => {
   const card = e.target.closest('.item'); if (!card) return;
@@ -828,6 +1044,18 @@ $('#list').addEventListener('click', async e => {
   if (a === 'del'){
     try { await rpc('clip_delete', {p_key: cfg.r, p_id: id}); items = items.filter(x => x.id !== id); render(); }
     catch(err){ toast('删不到：' + err.message); }
+    return;
+  }
+  if (it.kind === 'image') {
+    if (a === 'dl') {
+      try { const x = await loadImg(id); const l = document.createElement('a'); l.href = x.url;
+        l.download = 'feitie_' + id + '.' + (x.mime.split('/')[1] || 'jpg').replace('jpeg', 'jpg'); document.body.appendChild(l); l.click(); l.remove(); }
+      catch(err){ toast('下载失败：' + err.message); }
+      return;
+    }
+    freshIds.delete(id); card.classList.remove('fresh');
+    try { await copyImage(id); toast('图片复制了 ✓ 去贴吧'); }
+    catch(err){ toast('这个浏览器不给复制图片，按「下载」'); }
     return;
   }
   freshIds.delete(id); card.classList.remove('fresh');
@@ -916,8 +1144,33 @@ $('#bSend').onclick = async () => {
 $('#ta').addEventListener('keydown', e => { if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) $('#bSend').click(); });
 $('#bRead').onclick = async () => {
   $('#eSend').textContent = '';
-  try { const t = await readClip(); await send(t); toast('剪贴板飞出去了 ✈'); } catch(e){ $('#eSend').textContent = e.message; }
+  try {
+    if (navigator.clipboard && navigator.clipboard.read) {
+      try {
+        const its = await navigator.clipboard.read();
+        for (const it of its) {
+          const ty = it.types.find(t => t.startsWith('image/'));
+          if (ty) { await sendImage(await it.getType(ty)); toast('图片飞出去了 ✈'); return; }
+        }
+      } catch(e){ /* 不给读图片就当文字 */ }
+    }
+    const t = await readClip(); await send(t); toast('剪贴板飞出去了 ✈');
+  } catch(e){ $('#eSend').textContent = e.message; }
 };
+$('#bImg').onclick = () => $('#fImg').click();
+$('#fImg').onchange = async () => {
+  const f = $('#fImg').files[0]; $('#fImg').value = '';
+  if (!f) return;
+  $('#eSend').textContent = ''; toast('图片上传中…');
+  try { await sendImage(f); toast('图片飞出去了 ✈'); } catch(e){ $('#eSend').textContent = e.message; }
+};
+document.addEventListener('paste', async e => {
+  if (!cfg) return;
+  const f = [...(e.clipboardData ? e.clipboardData.files : [])].find(x => x.type.startsWith('image/'));
+  if (!f) return;
+  e.preventDefault(); toast('贴进来的图片上传中…');
+  try { await sendImage(f); toast('图片飞出去了 ✈'); } catch(err){ $('#eSend').textContent = err.message; }
+});
 
 /* ---------- 设定页 ---------- */
 $('#devName').onchange = () => { const v = $('#devName').value.trim(); if (v){ cfg.dev = v; LS.set('fp.cfg', cfg); toast('改好了'); render(); } };

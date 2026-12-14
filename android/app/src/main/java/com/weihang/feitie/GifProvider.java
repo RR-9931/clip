@@ -11,7 +11,7 @@ import android.provider.OpenableColumns;
 import java.io.File;
 import java.io.FileNotFoundException;
 
-/** 把下载好的 GIF 借给聊天 app 读（键盘 commitContent 用） */
+/** 把下载好的 GIF / 图片借给聊天 app 读（键盘 commitContent、剪贴板用） */
 public class GifProvider extends ContentProvider {
 
     public static final String AUTH = "com.weihang.feitie.gif";
@@ -20,8 +20,8 @@ public class GifProvider extends ContentProvider {
 
     private File file(Uri u) throws FileNotFoundException {
         String n = u.getLastPathSegment();
-        if (n == null || !n.matches("[A-Za-z0-9_-]+\\.gif")) throw new FileNotFoundException("bad name");
-        File f = new File(new File(getContext().getCacheDir(), "gifs"), n);
+        if (n == null || !n.matches("[A-Za-z0-9_-]+\\.(gif|jpg|png|webp)")) throw new FileNotFoundException("bad name");
+        File f = new File(new File(getContext().getCacheDir(), "share"), n);
         if (!f.exists()) throw new FileNotFoundException(n);
         return f;
     }
@@ -30,7 +30,13 @@ public class GifProvider extends ContentProvider {
         return ParcelFileDescriptor.open(file(uri), ParcelFileDescriptor.MODE_READ_ONLY);
     }
 
-    @Override public String getType(Uri uri) { return "image/gif"; }
+    @Override public String getType(Uri uri) {
+        String n = uri.getLastPathSegment() == null ? "" : uri.getLastPathSegment();
+        if (n.endsWith(".jpg")) return "image/jpeg";
+        if (n.endsWith(".png")) return "image/png";
+        if (n.endsWith(".webp")) return "image/webp";
+        return "image/gif";
+    }
 
     @Override public Cursor query(Uri uri, String[] projection, String sel, String[] args, String sort) {
         File f;

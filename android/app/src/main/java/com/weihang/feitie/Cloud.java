@@ -27,6 +27,9 @@ public class Cloud {
         public String content;
         public String device;
         public String createdAt;
+        public String kind = "text";   // text | image
+        public String meta = "";
+        public boolean isImage() { return "image".equals(kind); }
     }
 
     private final SharedPreferences sp;
@@ -136,7 +139,7 @@ public class Cloud {
         HttpURLConnection c = (HttpURLConnection) new URL(url() + "/rest/v1/rpc/" + fn).openConnection();
         try {
             c.setConnectTimeout(8000);
-            c.setReadTimeout(12000);
+            c.setReadTimeout(30000);
             c.setRequestMethod("POST");
             c.setDoOutput(true);
             c.setRequestProperty("Content-Type", "application/json");
@@ -169,6 +172,46 @@ public class Cloud {
         try { return Long.parseLong(t); } catch (NumberFormatException e) { return 0; }
     }
 
+    /** 上传图片（bytes → base64） */
+    public long pushImage(byte[] data, String mime, String meta) throws Exception {
+        JSONObject b = new JSONObject();
+        b.put("p_key", room());
+        b.put("p_data", Base64.encodeToString(data, Base64.NO_WRAP));
+        b.put("p_mime", mime);
+        b.put("p_meta", meta);
+        b.put("p_device", device());
+        String t = rpc("clip_push_image", b).trim();
+        try { return Long.parseLong(t); } catch (NumberFormatException e) { return 0; }
+    }
+
+    /** 下载图片：回传 {mime, bytes} */
+    public Object[] blob(long id) throws Exception {
+        JSONObject b = new JSONObject();
+        b.put("p_key", room());
+        b.put("p_id", id);
+        JSONArray a = new JSONArray(rpc("clip_blob", b));
+        if (a.length() == 0) throw new Exception("图片已经被删掉了");
+        JSONObject o = a.getJSONObject(0);
+        return new Object[]{o.getString("mime"), Base64.decode(o.getString("data"), Base64.DEFAULT)};
+    }
+
+    /** 小仓库：词库 / 快捷短语 / emoji 常用 */
+    public String kvGet(String k) throws Exception {
+        JSONObject b = new JSONObject();
+        b.put("p_key", room());
+        b.put("p_k", k);
+        JSONArray a = new JSONArray(rpc("clip_kv_get", b));
+        return a.length() == 0 ? null : a.getJSONObject(0).getString("v");
+    }
+
+    public void kvPut(String k, String v) throws Exception {
+        JSONObject b = new JSONObject();
+        b.put("p_key", room());
+        b.put("p_k", k);
+        b.put("p_v", v);
+        rpc("clip_kv_put", b);
+    }
+
     /** 拿 since 之后的，最新的在前面 */
     public List<Item> pull(long since, int limit) throws Exception {
         JSONObject b = new JSONObject();
@@ -184,6 +227,8 @@ public class Cloud {
             it.content = o.optString("content", "");
             it.device = o.isNull("device") ? "" : o.optString("device", "");
             it.createdAt = o.optString("created_at", "");
+            it.kind = o.isNull("kind") ? "text" : o.optString("kind", "text");
+            it.meta = o.isNull("meta") ? "" : o.optString("meta", "");
             out.add(it);
         }
         return out;

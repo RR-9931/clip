@@ -4,7 +4,9 @@ import android.app.Activity;
 import android.content.ClipData;
 import android.content.ClipboardManager;
 import android.content.Context;
+import android.content.ClipDescription;
 import android.content.Intent;
+import android.net.Uri;
 import android.os.Bundle;
 import android.widget.Toast;
 
@@ -37,6 +39,8 @@ public class SendActivity extends Activity {
         }
         if (Intent.ACTION_PROCESS_TEXT.equals(a)) {
             send(i.getCharSequenceExtra(Intent.EXTRA_PROCESS_TEXT));
+        } else if (Intent.ACTION_SEND.equals(a) && i.getType() != null && i.getType().startsWith("image/")) {
+            sendImage((Uri) i.getParcelableExtra(Intent.EXTRA_STREAM));
         } else if (Intent.ACTION_SEND.equals(a)) {
             String sub = i.getStringExtra(Intent.EXTRA_SUBJECT);
             String txt = i.getStringExtra(Intent.EXTRA_TEXT);
@@ -59,7 +63,12 @@ public class SendActivity extends Activity {
             CharSequence s = null;
             if (cm != null && cm.hasPrimaryClip()) {
                 ClipData cd = cm.getPrimaryClip();
-                if (cd != null && cd.getItemCount() > 0) s = cd.getItemAt(0).coerceToText(this);
+                if (cd != null && cd.getItemCount() > 0) {
+                    ClipDescription d = cd.getDescription();
+                    Uri u = cd.getItemAt(0).getUri();
+                    if (u != null && d != null && d.hasMimeType("image/*")) { sendImage(u); return; }
+                    s = cd.getItemAt(0).coerceToText(this);
+                }
             }
             send(s);
         }
@@ -84,6 +93,25 @@ public class SendActivity extends Activity {
         }).start();
     }
 
+    private void sendImage(final Uri u) {
+        started = true;
+        if (u == null) { toast("没收到图片"); finish(); return; }
+        toast("图片上传中…");
+        new Thread(() -> {
+            String msg;
+            try {
+                Object[] p = Img.prepare(this, u);
+                cloud.pushImage((byte[]) p[0], (String) p[1], (String) p[2]);
+                cloud.setLastLocal("img:" + u);
+                msg = "✈ 图片飞出去了（" + p[2] + "）";
+            } catch (Exception e) {
+                msg = "✗ 图片发不到：" + e.getMessage();
+            }
+            final String m = msg;
+            runOnUiThread(() -> { toast(m); finish(); });
+        }).start();
+    }
+
     private void get() {
         started = true;
         new Thread(() -> {
@@ -91,7 +119,18 @@ public class SendActivity extends Activity {
             try {
                 List<Cloud.Item> l = cloud.pull(0, 1);
                 if (l.isEmpty()) msg = "云端是空的";
-                else {
+                else if (l.get(0).isImage()) {
+                    Object[] r = cloud.blob(l.get(0).id);
+                    String mime = (String) r[0];
+                    java.io.File f = Img.shareFile(this, "img" + l.get(0).id + "." + Img.ext(mime), (byte[]) r[1]);
+                    final Uri u = Img.uriOf(f);
+                    cloud.setLastLocal("img:" + u);
+                    runOnUiThread(() -> {
+                        ClipboardManager cm = (ClipboardManager) getSystemService(Context.CLIPBOARD_SERVICE);
+                        if (cm != null) cm.setPrimaryClip(ClipData.newUri(getContentResolver(), "飞贴图片", u));
+                    });
+                    msg = "🖼 图片放进剪贴板了（" + l.get(0).device + "）";
+                } else {
                     final String c = l.get(0).content;
                     cloud.setLastLocal(c);
                     runOnUiThread(() -> {

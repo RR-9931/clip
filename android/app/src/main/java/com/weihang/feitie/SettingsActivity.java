@@ -11,7 +11,12 @@ import android.util.TypedValue;
 import android.view.View;
 import android.view.inputmethod.InputMethodInfo;
 import android.view.inputmethod.InputMethodManager;
+import android.os.VibrationEffect;
+import android.os.Vibrator;
 import android.widget.Button;
+import android.widget.RadioButton;
+import android.widget.RadioGroup;
+import android.widget.SeekBar;
 import android.widget.EditText;
 import android.widget.LinearLayout;
 import android.widget.ScrollView;
@@ -84,8 +89,60 @@ public class SettingsActivity extends Activity {
         box.addView(header("③ 测试"));
         box.addView(button("测试连线", v -> test()));
 
-        // ④ GIF
-        box.addView(header("④ GIF（可以不弄）"));
+        // ④ 键盘外观 / 手感
+        final android.content.SharedPreferences sp = cloud.prefs();
+        box.addView(header("④ 键盘"));
+        box.addView(text("中文键盘排列（也可以长按键盘上的「中」切换）", 14));
+        RadioGroup rg = new RadioGroup(this);
+        rg.setOrientation(RadioGroup.HORIZONTAL);
+        final RadioButton r26 = new RadioButton(this); r26.setText("26 键  "); r26.setId(View.generateViewId());
+        final RadioButton r9 = new RadioButton(this); r9.setText("9 键"); r9.setId(View.generateViewId());
+        rg.addView(r26); rg.addView(r9);
+        rg.check("9".equals(sp.getString("layout", "26")) ? r9.getId() : r26.getId());
+        rg.setOnCheckedChangeListener((g, id) -> sp.edit().putString("layout", id == r9.getId() ? "9" : "26").apply());
+        box.addView(rg);
+        box.addView(slider("按键高度", sp, "keyH", 48, 36, 64, "dp"));
+        box.addView(slider("字体大小", sp, "fontPct", 100, 80, 140, "%"));
+        box.addView(slider("震动强度（0 = 关）", sp, "vib", 30, 0, 100, ""));
+        box.addView(button("试一下震动", v -> {
+            Vibrator vb = (Vibrator) getSystemService(Context.VIBRATOR_SERVICE);
+            int st = sp.getInt("vib", 30);
+            if (vb == null || st <= 0) { say("震动关了"); return; }
+            if (vb.hasAmplitudeControl()) vb.vibrate(VibrationEffect.createOneShot(14, Math.max(1, st * 255 / 100)));
+            else vb.vibrate(VibrationEffect.createOneShot(6 + st / 6, VibrationEffect.DEFAULT_AMPLITUDE));
+        }));
+        box.addView(text("改完之后，把键盘收起来再打开就会更新。", 13));
+
+        // ⑤ 快捷短语
+        box.addView(header("⑤ 快捷短语"));
+        box.addView(text("一行一个：代码=内容。打代码，内容就会出现在候选第一个（9 键也认得）。内容要换行就打 \\n。\n"
+                + "例子：\ndz=No. 1, Jalan Bakri, 83000 Batu Pahat\nyx=weihang@example.com\nhi=你好！请问有什么可以帮到你？", 14));
+        final EditText ph = new EditText(this);
+        ph.setMinLines(4);
+        ph.setGravity(android.view.Gravity.TOP);
+        ph.setText(sp.getString("phrases", ""));
+        box.addView(ph);
+        box.addView(button("保存快捷短语", v -> {
+            Dict.setPhrases(sp, ph.getText().toString());
+            say("✓ 快捷短语存好了（" + Dict.phrases(sp).size() + " 个）");
+        }));
+
+        // ⑥ 词库云同步
+        box.addView(header("⑥ 词库云同步"));
+        box.addView(text("你常选的字、自己造的词、快捷短语、常用 emoji 存到云端。换手机 / 重装也不用重新训练。"
+                + "键盘每 30 分钟会自己同步一次，这里可以马上同步。", 14));
+        box.addView(button("马上同步", v -> {
+            say("同步中…（第一次要载词库，等几秒）");
+            new Thread(() -> {
+                String m;
+                try { m = Dict.sync(this); } catch (Exception e) { m = "✗ " + e.getMessage(); }
+                final String mm = m;
+                runOnUiThread(() -> { say(mm); ph.setText(sp.getString("phrases", "")); });
+            }).start();
+        }));
+
+        // ⑦ GIF
+        box.addView(header("⑦ GIF（可以不弄）"));
         box.addView(text("GIF 用 GIPHY，要一个免费的 API key：\n"
                 + "1. 电脑开 developers.giphy.com → 登入/注册\n"
                 + "2. Create an App → 选 API（不是 SDK）→ 随便取名\n"
@@ -112,7 +169,11 @@ public class SettingsActivity extends Activity {
                 + "• 越常选的字/词越靠前；分几次选出来的词（例如先选「飞」再选「贴」）会自己记住。\n"
                 + "• 「中/英」键切换中英文。中文模式的标点是全角（，。？！）。\n"
                 + "• 😊 = emoji（🕘 是你最常用的），里面再按 GIF。\n"
+                + "• 每个键往下滑 = 键角落那个数字 / 标点。空白键左右滑 = 移光标。\n"
+                + "• 📝 = 快捷短语列表。\n"
                 + "• 不在打字时，键盘上面那条 = 云剪贴板，点一下打进去；长按 = 放进手机剪贴板。\n"
+                + "• 🖼 图片：点一下 = 贴进 app（不收的话放进剪贴板）；长按 = 存相册 Pictures/飞贴。\n"
+                + "• 发图片去电脑：飞贴键盘开着时 copy 图片会自动飞；或者在相册按分享 → 飞贴。\n"
                 + "• 飞贴键盘开着的时候，手机 copy 的会自动飞去电脑 / iPad；别台设备 copy 的也会自动进手机剪贴板。\n"
                 + "• 不想切键盘：选字之后菜单里有「飞贴」；分享也有「飞贴」。\n"
                 + "• 下拉快捷开关 → 编辑 → 把「飞贴·发送」「飞贴·接收」拉进去：一按就把剪贴板发出去 / 把最新的收进来。",
@@ -210,6 +271,28 @@ public class SettingsActivity extends Activity {
         b.setAllCaps(false);
         b.setOnClickListener(l);
         return b;
+    }
+
+    private LinearLayout slider(final String name, final android.content.SharedPreferences sp, final String key,
+                                int def, final int min, int max, final String unit) {
+        LinearLayout l = new LinearLayout(this);
+        l.setOrientation(LinearLayout.VERTICAL);
+        final TextView t = text(name + "：" + sp.getInt(key, def) + unit, 14);
+        t.setPadding(0, dp(10), 0, 0);
+        l.addView(t);
+        SeekBar sb = new SeekBar(this);
+        sb.setMax(max - min);
+        sb.setProgress(sp.getInt(key, def) - min);
+        sb.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
+            @Override public void onProgressChanged(SeekBar s, int p, boolean u) {
+                sp.edit().putInt(key, p + min).apply();
+                t.setText(name + "：" + (p + min) + unit);
+            }
+            @Override public void onStartTrackingTouch(SeekBar s) { }
+            @Override public void onStopTrackingTouch(SeekBar s) { }
+        });
+        l.addView(sb);
+        return l;
     }
 
     private int dp(float v) {

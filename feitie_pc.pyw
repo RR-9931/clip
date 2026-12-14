@@ -1,15 +1,16 @@
 # 飞贴 · Windows 自动同步 + Ctrl+Shift+V 云剪贴板
 # 电脑 copy → 自动飞去云端；手机/iPad copy 的 → 自动进电脑剪贴板，直接 Ctrl+V。
+# 图片也会飞：电脑截图/copy 图片 → 手机；手机的图片 → 电脑剪贴板（也存在 图片\飞贴 文件夹）。
 # Ctrl+Shift+V → 跳出最近 15 条云剪贴板，点一条（或按 1-9 / ↑↓ Enter）直接贴进正在打字的地方。
 # 只用 Python 自带的东西，不用 pip。用 pythonw 跑就没有黑窗口。
 # 开机自动跑：Win+R → 输入 shell:startup → 把这个文件放进去。
 # 纪录在 %APPDATA%\feitie\log.txt
 
-VERSION = "2.1"            # log 里会写这个版本号
+VERSION = "3.0"            # log 里会写这个版本号
 PAIR = "__PAIR__"          # 网页「设定」里下载的版本会自动填好
 DEVICE = "__DEV__"         # 这台电脑在列表里显示的名字
 
-import base64, json, os, sys, time, threading, queue, traceback, urllib.request, urllib.error
+import base64, hashlib, json, os, subprocess, sys, tempfile, time, threading, queue, traceback, urllib.request, urllib.error
 from datetime import datetime, timezone
 
 POLL_CLOUD = 2.0   # 几秒问一次云端
@@ -20,6 +21,7 @@ RECENT_N = 15
 LOG_DIR = os.path.join(os.environ.get("APPDATA") or os.path.expanduser("~"), "feitie")
 os.makedirs(LOG_DIR, exist_ok=True)
 LOG = os.path.join(LOG_DIR, "log.txt")
+PIC_DIR = os.path.join(os.path.expanduser("~"), "Pictures", "飞贴")
 
 
 def log(*a):
@@ -79,6 +81,7 @@ class Win:
         k.GlobalLock.argtypes = [w.HGLOBAL]; k.GlobalLock.restype = w.LPVOID
         k.GlobalUnlock.argtypes = [w.HGLOBAL]; k.GlobalUnlock.restype = w.BOOL
         k.GlobalFree.argtypes = [w.HGLOBAL]; k.GlobalFree.restype = w.HGLOBAL
+        k.GlobalSize.argtypes = [w.HGLOBAL]; k.GlobalSize.restype = ctypes.c_size_t
         k.CreateMutexW.argtypes = [w.LPVOID, w.BOOL, w.LPCWSTR]; k.CreateMutexW.restype = w.HANDLE
         self.u, self.k = u, k
         try:  # 高解析度屏幕不要糊
@@ -137,6 +140,57 @@ class Win:
         finally:
             self.u.CloseClipboard()
 
+    # --- 剪贴板图片（用 Windows 自带的 PowerShell） ---
+    CF_DIB = 8
+
+    def has_image(self):
+        return bool(self.u.IsClipboardFormatAvailable(self.CF_DIB)) and not self.u.IsClipboardFormatAvailable(self.CF_UNICODETEXT)
+
+    def image_hash(self):
+        if not self._open():
+            return None
+        try:
+            h = self.u.GetClipboardData(self.CF_DIB)
+            if not h:
+                return None
+            n = self.k.GlobalSize(h)
+            p = self.k.GlobalLock(h)
+            if not p:
+                return None
+            try:
+                return hashlib.md5(self.ct.string_at(p, n)).hexdigest()
+            finally:
+                self.k.GlobalUnlock(h)
+        finally:
+            self.u.CloseClipboard()
+
+    @staticmethod
+    def _ps(script, timeout=40):
+        enc = base64.b64encode(script.encode("utf-16-le")).decode()
+        r = subprocess.run(["powershell", "-NoProfile", "-STA", "-ExecutionPolicy", "Bypass", "-EncodedCommand", enc],
+                           capture_output=True, timeout=timeout, creationflags=0x08000000)
+        out = r.stdout.decode("utf-8", "replace").strip()
+        if r.returncode != 0 and not out:
+            raise RuntimeError("PowerShell 失败：" + r.stderr.decode("utf-8", "replace").strip()[:300])
+        return out
+
+    def export_image(self):
+        """剪贴板图片 → (bytes, mime, meta)；太大会缩到 2048、转 JPEG"""
+        d = tempfile.gettempdir()
+        png, jpg = os.path.join(d, "feitie_up.png"), os.path.join(d, "feitie_up.jpg")
+        q = lambda x: x.replace("'", "''")
+        out = self._ps(PS_EXPORT.replace("PNGPATH", q(png)).replace("JPGPATH", q(jpg)))
+        parts = out.split()
+        if len(parts) < 3:
+            raise RuntimeError("剪贴板没有图片（" + out[:80] + "）")
+        path, mime = (jpg, "image/jpeg") if parts[-3] == "jpg" else (png, "image/png")
+        with open(path, "rb") as f:
+            data = f.read()
+        return data, mime, f"{parts[-2]}×{parts[-1]} · {kb(len(data))}"
+
+    def set_image(self, path):
+        self._ps(PS_SET.replace("IMGPATH", path.replace("'", "''")))
+
     # --- 快捷键 / 视窗 ---
     def hotkey_loop(self, q):
         try:
@@ -186,6 +240,44 @@ class Win:
             return False
 
 
+def kb(n):
+    return f"{n / 1048576:.1f}MB" if n >= 1048576 else f"{n // 1024}KB"
+
+
+PS_EXPORT = r'''
+Add-Type -AssemblyName System.Windows.Forms, System.Drawing
+$img = [System.Windows.Forms.Clipboard]::GetImage()
+if ($img -eq $null) { Write-Output "none"; exit 0 }
+$w = $img.Width; $h = $img.Height
+$s = [Math]::Min(1.0, 2048.0 / [Math]::Max($w, $h))
+if ($s -lt 1) {
+  $nw = [int]($w * $s); $nh = [int]($h * $s)
+  $b = New-Object System.Drawing.Bitmap($nw, $nh)
+  $g = [System.Drawing.Graphics]::FromImage($b)
+  $g.InterpolationMode = 'HighQualityBicubic'
+  $g.DrawImage($img, 0, 0, $nw, $nh); $g.Dispose(); $img = $b
+}
+$png = 'PNGPATH'; $jpg = 'JPGPATH'
+$img.Save($png, [System.Drawing.Imaging.ImageFormat]::Png)
+if ((Get-Item $png).Length -gt 1500000) {
+  $codec = [System.Drawing.Imaging.ImageCodecInfo]::GetImageEncoders() | Where-Object { $_.MimeType -eq 'image/jpeg' }
+  $ep = New-Object System.Drawing.Imaging.EncoderParameters(1)
+  $ep.Param[0] = New-Object System.Drawing.Imaging.EncoderParameter([System.Drawing.Imaging.Encoder]::Quality, [long]85)
+  $img.Save($jpg, $codec, $ep)
+  Write-Output ("jpg " + $img.Width + " " + $img.Height)
+} else {
+  Write-Output ("png " + $img.Width + " " + $img.Height)
+}
+'''
+
+PS_SET = r'''
+Add-Type -AssemblyName System.Windows.Forms, System.Drawing
+$img = [System.Drawing.Image]::FromFile('IMGPATH')
+[System.Windows.Forms.Clipboard]::SetImage($img)
+$img.Dispose()
+'''
+
+
 # ---------- 云端 ----------
 class Cloud:
     def __init__(self, url, key, room, device):
@@ -216,6 +308,28 @@ class Cloud:
     def pull(self, since, limit=20):
         return self.rpc("clip_pull", {"p_key": self.room, "p_since": since, "p_limit": limit})
 
+    def push_image(self, data, mime, meta):
+        return self.rpc("clip_push_image", {"p_key": self.room, "p_data": base64.b64encode(data).decode(),
+                                            "p_mime": mime, "p_meta": meta, "p_device": self.device})
+
+    def blob(self, item_id):
+        rows = self.rpc("clip_blob", {"p_key": self.room, "p_id": item_id}) or []
+        if not rows:
+            raise RuntimeError("图片已经被删掉了")
+        return rows[0]["mime"], base64.b64decode(rows[0]["data"])
+
+
+def save_and_set_image(cloud, clip, it):
+    """下载云端图片 → 存到 图片\\飞贴 → 放进电脑剪贴板。回传存的路径"""
+    mime, data = cloud.blob(it["id"])
+    ext = {"image/png": "png", "image/gif": "gif", "image/webp": "webp"}.get(mime, "jpg")
+    os.makedirs(PIC_DIR, exist_ok=True)
+    path = os.path.join(PIC_DIR, f"feitie_{it['id']}.{ext}")
+    with open(path, "wb") as f:
+        f.write(data)
+    clip.set_image(path)
+    return path
+
 
 class Shared:
     """同步线程和弹窗共用的状态"""
@@ -223,6 +337,7 @@ class Shared:
         self.lock = threading.Lock()
         self.last_text = None
         self.last_seq = None
+        self.last_img = None  # 剪贴板图片的 hash
         self.recent = []      # 最新在前
 
     def merge(self, got):
@@ -264,6 +379,17 @@ def run(cloud, clip, sh, sleep=time.sleep, now=time.monotonic, loops=None):
                 cloud.push(t)
                 log("↑ 上传", repr(t[:40]))
                 next_cloud = 0.0   # 马上拉一次，让弹窗也看到
+            elif changed and clip.has_image():
+                h = clip.image_hash()
+                with sh.lock:
+                    new_img = h is not None and h != sh.last_img
+                    if new_img:
+                        sh.last_img = h
+                if new_img:
+                    data, mime, meta = clip.export_image()
+                    cloud.push_image(data, mime, meta)
+                    log("↑ 图片", meta)
+                    next_cloud = 0.0
             # 2) 云端有别台设备的新东西 → 放进剪贴板
             if now() >= next_cloud:
                 got = cloud.pull(last_id, 20) or []
@@ -271,14 +397,24 @@ def run(cloud, clip, sh, sleep=time.sleep, now=time.monotonic, loops=None):
                     last_id = max(int(x["id"]) for x in got)
                     sh.merge(got)
                     it = got[0]  # 只看最新那条；最新是自己发的就不动剪贴板
-                    with sh.lock:
-                        take = it.get("device") != cloud.device and it["content"] != sh.last_text
-                        if take:
-                            sh.last_text = it["content"]
-                    if take and clip.set(it["content"]):
+                    if it.get("kind") == "image":
+                        if it.get("device") != cloud.device:
+                            with sh.lock:
+                                sh.last_text = None
+                            path = save_and_set_image(cloud, clip, it)
+                            with sh.lock:
+                                sh.last_seq = clip.seq()
+                                sh.last_img = clip.image_hash()
+                            log("↓ 图片", it.get("device"), path)
+                    else:
                         with sh.lock:
-                            sh.last_seq = clip.seq()
-                        log("↓ 收到", it.get("device"), repr(it["content"][:40]))
+                            take = it.get("device") != cloud.device and it["content"] != sh.last_text
+                            if take:
+                                sh.last_text = it["content"]
+                        if take and clip.set(it["content"]):
+                            with sh.lock:
+                                sh.last_seq = clip.seq()
+                            log("↓ 收到", it.get("device"), repr(it["content"][:40]))
                 next_cloud = now() + POLL_CLOUD
             fails = 0
         except Exception as e:
@@ -385,6 +521,8 @@ class Popup:
         txt = it["content"].strip().replace("\r", "")
         lines = txt.split("\n")
         show = " ⏎ ".join(l.strip() for l in lines[:3])
+        if it.get("kind") == "image":
+            show = "🖼 图片  " + (it.get("meta") or "")
         if len(show) > 110:
             show = show[:110] + "…"
         t = tk.Label(body, text=show, bg=c["card"], fg=c["ink"], anchor="w", justify="left",
@@ -450,6 +588,23 @@ def popup_main(win, cloud, sh):
     state = {"target": None}
 
     def pick(it):
+        if it.get("kind") == "image":
+            target = state["target"]
+
+            def work():
+                try:
+                    with sh.lock:
+                        sh.last_text = None
+                    save_and_set_image(cloud, win, it)
+                    with sh.lock:
+                        sh.last_seq = win.seq()
+                        sh.last_img = win.image_hash()
+                    q.put(("paste", target))
+                    log("⇢ 贴上图片", it.get("device"), it.get("meta"))
+                except Exception as e:
+                    log("✗ 图片贴不到：", e)
+            threading.Thread(target=work, daemon=True).start()
+            return
         content = it["content"]
         with sh.lock:
             sh.last_text = content          # 不要被当成「电脑新 copy」再传上去
@@ -468,6 +623,10 @@ def popup_main(win, cloud, sh):
         try:
             while True:
                 cmd, hwnd = q.get_nowait()
+                if cmd == "paste":
+                    win.focus(hwnd)
+                    root.after(150, win.paste)
+                    continue
                 if cmd == "show":
                     state["target"] = hwnd
                     pop.c = THEMES[win.dark_mode()]

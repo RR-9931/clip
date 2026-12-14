@@ -45,6 +45,12 @@ public final class PinyinEngine {
     private final HashMap<String, Group> groups = new HashMap<>();
     private final HashSet<String> syll = new HashSet<>();
     private final HashSet<String> prefix = new HashSet<>();
+    /** 9 键：数字码 → 可能的拼音开头，例如 "64" → [mi, ni, mo...] */
+    private final HashMap<String, ArrayList<String>> prefixByCode = new HashMap<>();
+    private static final String T9 = "22233344455566677778889999";
+
+    static char digitOf(char c) { return c >= 'a' && c <= 'z' ? T9.charAt(c - 'a') : c; }
+    private static boolean isDigit(char c) { return c >= '2' && c <= '9'; }
 
     // 用户的：选过几次 / 自己造的词
     private final HashMap<String, Integer> userCount = new HashMap<>();
@@ -88,7 +94,42 @@ public final class PinyinEngine {
     private void addSyll(String s) {
         if (s.isEmpty()) return;
         syll.add(s);
-        for (int k = 1; k <= s.length(); k++) prefix.add(s.substring(0, k));
+        for (int k = 1; k <= s.length(); k++) {
+            String p = s.substring(0, k);
+            if (prefix.add(p)) {
+                StringBuilder code = new StringBuilder();
+                for (int i = 0; i < p.length(); i++) code.append(digitOf(p.charAt(i)));
+                ArrayList<String> l = prefixByCode.get(code.toString());
+                if (l == null) { l = new ArrayList<>(); prefixByCode.put(code.toString(), l); }
+                l.add(p);
+            }
+        }
+    }
+
+    /** 一段输入（字母、或 9 键数字、或混着）可能是哪些拼音开头 */
+    private List<String> cands(String piece) {
+        boolean dig = false;
+        for (int i = 0; i < piece.length(); i++) if (isDigit(piece.charAt(i))) { dig = true; break; }
+        if (!dig) return prefix.contains(piece) ? Collections.singletonList(piece) : Collections.<String>emptyList();
+        StringBuilder code = new StringBuilder();
+        for (int i = 0; i < piece.length(); i++) code.append(digitOf(piece.charAt(i)));
+        ArrayList<String> l = prefixByCode.get(code.toString());
+        if (l == null) return Collections.emptyList();
+        ArrayList<String> out = new ArrayList<>();
+        for (String x : l) {
+            boolean ok = true;
+            for (int i = 0; i < piece.length() && ok; i++) {
+                char c = piece.charAt(i);
+                if (!isDigit(c) && x.charAt(i) != c) ok = false;
+            }
+            if (ok) out.add(x);
+        }
+        return out;
+    }
+
+    private boolean anyFull(String piece) {
+        for (String x : cands(piece)) if (syll.contains(x)) return true;
+        return false;
     }
 
     // ---------------- 用户词频 ----------------
@@ -192,7 +233,7 @@ public final class PinyinEngine {
         for (int L = max; L >= 1; L--) {
             String p = s.substring(pos, pos + L);
             if (p.indexOf('\'') >= 0) continue;
-            if (!syll.contains(p) && !prefix.contains(p)) continue;
+            if (cands(p).isEmpty()) continue;
             any = true;
             cur.add(p); ends.add(pos + L);
             seg(s, pos + L, cur, ends, out, outEnds);
@@ -207,21 +248,42 @@ public final class PinyinEngine {
     }
 
     /** -1 = 对不上，0 = 用开头对上，1 = 完整对上 */
-    private int match(String py, String[] pieces, int k) {
+    private int match(String py, String[] pieces, boolean[] full, int k) {
         int idx = 0, exact = 1;
         for (int i = 0; i < k; i++) {
             int sp = py.indexOf(' ', idx);
-            String s = sp < 0 ? py.substring(idx) : py.substring(idx, sp);
+            int end = sp < 0 ? py.length() : sp;
             String p = pieces[i];
-            if (!s.equals(p)) {
-                boolean canPrefix = !syll.contains(p) || i == k - 1;
-                if (!canPrefix || !s.startsWith(p)) return -1;
+            int sl = end - idx;
+            if (sl < p.length()) return -1;
+            for (int j = 0; j < p.length(); j++) {
+                char c = p.charAt(j), y = py.charAt(idx + j);
+                if (isDigit(c) ? digitOf(y) != c : y != c) return -1;
+            }
+            if (sl != p.length()) {
+                boolean canPrefix = !full[i] || i == k - 1;
+                if (!canPrefix) return -1;
                 exact = 0;
             }
             if (sp < 0) return i == k - 1 ? exact : -1;
             idx = sp + 1;
         }
         return -1;
+    }
+
+    /** 每段可能的第一个字母，组合出所有缩写（9 键会有好几个） */
+    private List<String> abbrs(String[] S, int k) {
+        List<String> out = new ArrayList<>();
+        out.add("");
+        for (int i = 0; i < k; i++) {
+            HashSet<Character> firsts = new HashSet<>();
+            for (String x : cands(S[i])) firsts.add(x.charAt(0));
+            List<String> nx = new ArrayList<>();
+            for (String a : out) for (char f : firsts) nx.add(a + f);
+            out = nx;
+            if (out.size() > 3000) break;
+        }
+        return out;
     }
 
     private double score(int wt, int cnt) {
@@ -245,25 +307,25 @@ public final class PinyinEngine {
                 StringBuilder key = new StringBuilder();
                 for (int i = 0; i < k; i++) key.append(S[i]).append('|');
                 if (!done.add(key.toString())) continue;
-                String[] sub = new String[k];
-                System.arraycopy(S, 0, sub, 0, k);
-                String ab = abbr(sub);
                 int consumed = E[k - 1];
-
-                Group g = groups.get(ab);
-                if (g != null) {
-                    int got = 0;
-                    for (int i = 0; i < g.w.length && got < 60; i++) {
-                        int m = match(g.py[i], S, k);
-                        if (m < 0) continue;
-                        got++;
-                        offer(best, new Cand(g.w[i], g.py[i], consumed, m == 1, score(g.wt[i], count(g.w[i], g.py[i]))));
+                boolean[] full = new boolean[k];
+                for (int i = 0; i < k; i++) full[i] = anyFull(S[i]);
+                for (String ab : abbrs(S, k)) {
+                    Group g = groups.get(ab);
+                    if (g != null) {
+                        int got = 0;
+                        for (int i = 0; i < g.w.length && got < 60; i++) {
+                            int m = match(g.py[i], S, full, k);
+                            if (m < 0) continue;
+                            got++;
+                            offer(best, new Cand(g.w[i], g.py[i], consumed, m == 1, score(g.wt[i], count(g.w[i], g.py[i]))));
+                        }
                     }
-                }
-                ArrayList<String[]> up = userPhrases.get(ab);
-                if (up != null) for (String[] p : up) {
-                    int m = match(p[1], S, k);
-                    if (m >= 0) offer(best, new Cand(p[0], p[1], consumed, m == 1, score(2000, count(p[0], p[1]))));
+                    ArrayList<String[]> up = userPhrases.get(ab);
+                    if (up != null) for (String[] p : up) {
+                        int m = match(p[1], S, full, k);
+                        if (m >= 0) offer(best, new Cand(p[0], p[1], consumed, m == 1, score(2000, count(p[0], p[1]))));
+                    }
                 }
             }
         }
@@ -298,7 +360,7 @@ public final class PinyinEngine {
         return a.score > b.score;
     }
 
-    /** 给候选条上面显示：ni'hao'ma */
+    /** 给候选条上面显示：ni'hao'ma（9 键的数字会换成最可能的拼音） */
     public synchronized String pretty(String input) {
         if (!loaded) return input;
         List<String[]> segs = new ArrayList<>();
@@ -308,8 +370,74 @@ public final class PinyinEngine {
         String[] s = segs.get(0);
         StringBuilder b = new StringBuilder();
         int last = 0;
-        for (int i = 0; i < s.length; i++) { if (i > 0) b.append('\''); b.append(s[i]); last = ends.get(0)[i]; }
+        for (int i = 0; i < s.length; i++) {
+            if (i > 0) b.append('\'');
+            b.append(bestLetters(s[i]));
+            last = ends.get(0)[i];
+        }
         if (last < input.length()) b.append(input.substring(last));
         return b.toString();
     }
+
+    private String bestLetters(String piece) {
+        List<String> c = cands(piece);
+        if (c.isEmpty()) return piece;
+        for (String x : c) if (syll.contains(x)) return x;
+        return c.get(0);
+    }
+
+    /** 整串换成字母（9 键按 ⏎ 时用） */
+    public synchronized String letters(String input) {
+        return pretty(input).replace("'", "");
+    }
+
+    /** 9 键：第一段可能是哪些拼音（给左边/上面那排选） */
+    public synchronized List<String> firstOptions(String input) {
+        ArrayList<String> out = new ArrayList<>();
+        if (!loaded || input.isEmpty() || !isDigit(input.charAt(0))) return out;
+        int maxL = 0;
+        while (maxL < input.length() && maxL < 6 && isDigit(input.charAt(maxL))) maxL++;
+        for (int L = maxL; L >= 1; L--) {
+            for (String x : cands(input.substring(0, L)))
+                if ((syll.contains(x) || L == 1) && !out.contains(x)) out.add(x);
+        }
+        return out;
+    }
+
+    /** 词库云同步：导出 */
+    public synchronized String exportUser() {
+        StringBuilder b = new StringBuilder();
+        for (ArrayList<String[]> l : userPhrases.values())
+            for (String[] p : l) b.append("p\t").append(p[0]).append('\t').append(p[1]).append('\n');
+        for (Map.Entry<String, Integer> e : userCount.entrySet())
+            b.append("c\t").append(e.getKey()).append('\t').append(e.getValue()).append('\n');
+        return b.toString();
+    }
+
+    /** 词库云同步：合并（次数取大的，造的词取联集）。回传有没有新东西 */
+    public synchronized boolean mergeUser(String text) {
+        boolean changed = false;
+        for (String line : text.split("\n")) {
+            String[] p = line.split("\t");
+            if (p.length == 4 && p[0].equals("c")) {
+                try {
+                    int v = Integer.parseInt(p[3]);
+                    String k = p[1] + "\t" + p[2];
+                    Integer o = userCount.get(k);
+                    if (o == null || o < v) { userCount.put(k, v); changed = true; }
+                } catch (NumberFormatException ignored) { }
+            } else if (p.length == 3 && p[0].equals("p")) {
+                int before = userPhrases.size();
+                ArrayList<String[]> l = userPhrases.get(abbr(p[2].split(" ")));
+                int n = l == null ? 0 : l.size();
+                addUserPhrase(p[1], p[2]);
+                ArrayList<String[]> l2 = userPhrases.get(abbr(p[2].split(" ")));
+                if (userPhrases.size() != before || (l2 != null && l2.size() != n)) changed = true;
+            }
+        }
+        if (changed) dirty = true;
+        return changed;
+    }
+
+    public synchronized boolean isDirty() { return dirty; }
 }
