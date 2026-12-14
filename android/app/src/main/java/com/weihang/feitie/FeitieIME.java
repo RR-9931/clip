@@ -98,6 +98,13 @@ public class FeitieIME extends InputMethodService {
     private boolean t9 = false;
 
     // 画面
+    private android.widget.FrameLayout frame;     // 最外层：背景图 + 键盘 + 放大泡泡
+    private TextView preview;                     // 按键放大
+    private TextView spaceView;
+    private KbTheme theme;
+    private String builtSig = "";
+    private boolean numRow = false, popupOn = true;
+    private Cloud.Item bubble = null;             // 剪贴板提示泡
     private LinearLayout root, headBox, stripBox, panelBox;
     private boolean dark;
     private int cBg, cKey, cFunc, cText, cText2, cAcc, cOnAcc, cBad;
@@ -187,6 +194,9 @@ public class FeitieIME extends InputMethodService {
     /** 有角落小字的键 */
     static final class KeyView extends TextView {
         String hint;
+        String preview;          // 按住时放大的字（null = 不放大）
+        Drawable icon;
+        int iconSize;
         int hintColor;
         float hintSize;
         private final Paint p = new Paint(Paint.ANTI_ALIAS_FLAG);
@@ -195,6 +205,11 @@ public class FeitieIME extends InputMethodService {
 
         @Override protected void onDraw(Canvas c) {
             super.onDraw(c);
+            if (icon != null) {
+                int l = (getWidth() - iconSize) / 2, t = (getHeight() - iconSize) / 2;
+                icon.setBounds(l, t, l + iconSize, t + iconSize);
+                icon.draw(c);
+            }
             if (hint == null) return;
             p.setColor(hintColor);
             p.setTextSize(hintSize);
@@ -336,6 +351,8 @@ public class FeitieIME extends InputMethodService {
         fontPct = Math.max(70, Math.min(150, sp.getInt("fontPct", 100)));
         vibStrength = Math.max(0, Math.min(100, sp.getInt("vib", 30)));
         t9 = "9".equals(sp.getString("layout", "26"));
+        numRow = sp.getBoolean("numRow", false);
+        popupOn = sp.getBoolean("popup", true);
     }
 
     private void maybeSync() {
@@ -348,21 +365,39 @@ public class FeitieIME extends InputMethodService {
 
     @Override public boolean onEvaluateFullscreenMode() { return false; }
 
+    private String settingsSig() {
+        return sp.getString("theme", "auto") + "|" + KbTheme.hasBg(this, sp) + "|" + sp.getInt("keyAlpha", 75) + "|"
+                + sp.getLong("bgAt", 0) + "|" + keyH + "|" + fontPct + "|" + numRow + "|"
+                + (getResources().getConfiguration().uiMode & Configuration.UI_MODE_NIGHT_MASK);
+    }
+
     @Override public View onCreateInputView() {
-        dark = (getResources().getConfiguration().uiMode & Configuration.UI_MODE_NIGHT_MASK)
-                == Configuration.UI_MODE_NIGHT_YES;
-        if (dark) {
-            cBg = 0xFF15181D; cKey = 0xFF2C313A; cFunc = 0xFF3B424D; cText = 0xFFEEF1F5;
-            cText2 = 0xFFB4BCC8; cAcc = 0xFF6AA8FF; cOnAcc = 0xFF0B1424; cBad = 0xFFFF8A80;
-        } else {
-            cBg = 0xFFE6EAF0; cKey = 0xFFFFFFFF; cFunc = 0xFFCCD4DF; cText = 0xFF161A22;
-            cText2 = 0xFF4A5260; cAcc = 0xFF2F7DE1; cOnAcc = 0xFFFFFFFF; cBad = 0xFFB3261E;
-        }
         readSettings();
+        theme = KbTheme.current(this, sp);
+        dark = theme.dark;
+        cBg = theme.bg; cKey = theme.key; cFunc = theme.func; cText = theme.text;
+        cText2 = theme.text2; cAcc = theme.acc; cOnAcc = theme.onAcc; cBad = theme.bad;
+        boolean img = KbTheme.hasBg(this, sp);
+        if (img) {   // 背景图：按键变半透明
+            int a = Math.max(30, Math.min(100, sp.getInt("keyAlpha", 75)));
+            cKey = KbTheme.alpha(cKey, a);
+            cFunc = KbTheme.alpha(cFunc, Math.min(100, a + 8));
+        }
+        frame = new android.widget.FrameLayout(this);
+        frame.setBackgroundColor(cBg);
+        if (img) {
+            ImageView bgv = new ImageView(this);
+            bgv.setScaleType(ImageView.ScaleType.CENTER_CROP);
+            bgv.setImageBitmap(android.graphics.BitmapFactory.decodeFile(KbTheme.bgFile(this).getPath()));
+            frame.addView(bgv, new android.widget.FrameLayout.LayoutParams(-1, -1));
+            View dim = new View(this);
+            dim.setBackgroundColor(KbTheme.alpha(cBg, 30));
+            frame.addView(dim, new android.widget.FrameLayout.LayoutParams(-1, -1));
+        }
         root = new LinearLayout(this);
         root.setOrientation(LinearLayout.VERTICAL);
-        root.setBackgroundColor(cBg);
         root.setPadding(dp(4), dp(2), dp(4), dp(6));
+        frame.addView(root, new android.widget.FrameLayout.LayoutParams(-1, -2));
         headBox = hbox();
         root.addView(headBox, new LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, dp(28)));
         stripBox = hbox();
@@ -371,20 +406,37 @@ public class FeitieIME extends InputMethodService {
         root.addView(stripBox, new LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, dp(44)));
         panelBox = new LinearLayout(this);
         panelBox.setOrientation(LinearLayout.VERTICAL);
-        root.addView(panelBox, new LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, dp(4 * rowH())));
+        root.addView(panelBox, new LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, dp(panelRows() * rowH())));
+
+        // 按键放大泡泡（盖在最上层，平常藏起来）
+        preview = new TextView(this);
+        preview.setGravity(Gravity.CENTER);
+        preview.setTextColor(cText);
+        GradientDrawable pb = new GradientDrawable();
+        pb.setColor(theme.key | 0xFF000000);
+        pb.setCornerRadius(dp(10));
+        preview.setBackground(pb);
+        preview.setElevation(dp(6));
+        preview.setVisibility(View.GONE);
+        frame.addView(preview, new android.widget.FrameLayout.LayoutParams(dp(56), dp(70)));
+
+        builtSig = settingsSig();
         renderAll();
-        return root;
+        return frame;
+    }
+
+    /** 26 键开了数字行 = 5 排，其他 4 排 */
+    private int panelRows() {
+        return (panel == P_KEYS && !useT9() && layer == 0 && numRow) ? 5 : 4;
     }
 
     private int rowH() { return keyH + 8; }
 
     @Override public void onStartInputView(EditorInfo info, boolean restarting) {
         super.onStartInputView(info, restarting);
-        int oldH = keyH;
         readSettings();
-        if (root != null && oldH != keyH) {
-            panelBox.setLayoutParams(new LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, dp(4 * rowH())));
-        }
+        // 主题 / 背景 / 尺寸 / 数字行改过 → 整个键盘重建
+        if (frame != null && !settingsSig().equals(builtSig)) setInputView(onCreateInputView());
         updateShotObserver();
         boolean sameField = info.fieldId == lastFieldId && info.packageName != null && info.packageName.equals(lastPkg);
         lastFieldId = info.fieldId;
@@ -406,7 +458,7 @@ public class FeitieIME extends InputMethodService {
         int cls = info.inputType & InputType.TYPE_MASK_CLASS;
         if (cls == InputType.TYPE_CLASS_NUMBER || cls == InputType.TYPE_CLASS_PHONE) layer = 1;
         if (panel == P_MORE || panel == P_TRANS || panel == P_CLIP) panel = P_KEYS;
-        if (root != null) renderAll();
+        if (frame != null) renderAll();
         visible = true;
         onLocalClipChanged();
         main.removeCallbacks(poller);
@@ -468,9 +520,9 @@ public class FeitieIME extends InputMethodService {
             left.setEllipsize(TextUtils.TruncateAt.END);
             left.setTextColor(statusBad ? cBad : cText2);
             left.setText(statusText);
-            headBox.addView(smallBtn("⟳", v -> pull(true)));
-            headBox.addView(smallBtn("🌐", v -> switchToNextInputMethod(false), v -> { pickInputMethod(); return true; }));
-            headBox.addView(smallBtn("⚙", v -> openSettings()));
+            headBox.addView(iconBtn(R.drawable.ic_refresh, false, false, 18, v -> pull(true), null), new LinearLayout.LayoutParams(dp(38), -1));
+            headBox.addView(iconBtn(R.drawable.ic_globe, false, false, 18, v -> switchToNextInputMethod(false), v -> { pickInputMethod(); return true; }), new LinearLayout.LayoutParams(dp(38), -1));
+            headBox.addView(iconBtn(R.drawable.ic_settings, false, false, 18, v -> openSettings(), null), new LinearLayout.LayoutParams(dp(38), -1));
         }
     }
 
@@ -562,25 +614,53 @@ public class FeitieIME extends InputMethodService {
             row.addView(label("打字搜 GIF（中文英文都可以），按「搜」或 ⏎"));
             return;
         }
-        // 工具列：大按钮
+        // 剪贴板提示泡：别台设备刚 copy 的东西，5 秒内直接点
         stripBox.removeAllViews();
-        stripBox.addView(toolBtn(freshId != 0 ? "📋•" : "📋", panel == P_CLIP, freshId != 0, v -> {
+        if (bubble != null) {
+            final Cloud.Item it = bubble;
+            String one = it.isImage() ? "🖼 图片 " + it.meta : it.content.replaceAll("\\s+", " ").trim();
+            if (one.length() > 30) one = one.substring(0, 30) + "…";
+            TextView chip = chip(devIcon(it.device) + " " + one, true, v -> {
+                bubble = null;
+                freshId = 0;
+                if (it.isImage()) fetchImage(it, false); else out(it.content);
+                renderStrip();
+            }, null);
+            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(0, dp(36), 1f);
+            lp.setMargins(dp(3), dp(4), dp(3), dp(4));
+            chip.setLayoutParams(lp);
+            chip.setEllipsize(TextUtils.TruncateAt.END);
+            stripBox.addView(chip);
+            stripBox.addView(iconBtn(R.drawable.ic_close, false, false, 20, v -> { bubble = null; renderStrip(); }, null),
+                    new LinearLayout.LayoutParams(dp(44), dp(40)));
+            return;
+        }
+        // 导航条：线条图标
+        stripBox.addView(navBtn(R.drawable.ic_clip, panel == P_CLIP, freshId != 0, v -> {
             freshId = 0;
             panel = panel == P_CLIP ? P_KEYS : P_CLIP;
             renderAll();
-        }, null));
-        stripBox.addView(toolBtn("译", panel == P_TRANS, false, v -> {
+        }));
+        stripBox.addView(navBtn(R.drawable.ic_trans, panel == P_TRANS, false, v -> {
             if (panel == P_TRANS) { panel = P_KEYS; } else { panel = P_TRANS; trSrc = currentText(); trOut = ""; trMsg = ""; }
             renderAll();
             if (panel == P_TRANS && !trSrc.trim().isEmpty()) translate();
-        }, null));
-        stripBox.addView(toolBtn("😊", panel == P_EMOJI, false, v -> { panel = panel == P_EMOJI ? P_KEYS : P_EMOJI; renderAll(); }, null));
-        stripBox.addView(toolBtn("GIF", panel == P_GIF, false, v -> {
+        }));
+        stripBox.addView(navBtn(R.drawable.ic_emoji, panel == P_EMOJI, false, v -> { panel = panel == P_EMOJI ? P_KEYS : P_EMOJI; renderAll(); }));
+        stripBox.addView(navBtn(R.drawable.ic_gif, panel == P_GIF, false, v -> {
             panel = panel == P_GIF ? P_KEYS : P_GIF;
             renderAll();
             if (panel == P_GIF && gifs.isEmpty() && gifMsg == null) loadGifs(null);
-        }, null));
-        stripBox.addView(toolBtn("📝", panel == P_PHRASE, false, v -> { panel = panel == P_PHRASE ? P_KEYS : P_PHRASE; renderAll(); }, null));
+        }));
+        stripBox.addView(navBtn(R.drawable.ic_note, panel == P_PHRASE, false, v -> { panel = panel == P_PHRASE ? P_KEYS : P_PHRASE; renderAll(); }));
+    }
+
+    private View navBtn(int res, boolean on, boolean dot, View.OnClickListener l) {
+        View v = iconBtn(res, on, dot, 24, l, null);
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(0, dp(38), 1f);
+        lp.setMargins(dp(6), dp(3), dp(6), dp(3));
+        v.setLayoutParams(lp);
+        return v;
     }
 
     private TextView toolBtn(String label, boolean on, boolean hot, View.OnClickListener l, View.OnLongClickListener ll) {
@@ -713,6 +793,10 @@ public class FeitieIME extends InputMethodService {
     private void renderPanel() {
         if (panelBox == null) return;
         panelBox.removeAllViews();
+        int h = dp(panelRows() * rowH());
+        if (panelBox.getLayoutParams() != null && panelBox.getLayoutParams().height != h) {
+            panelBox.setLayoutParams(new LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, h));
+        }
         switch (panel) {
             case P_EMOJI: buildEmoji(); break;
             case P_GIF: buildGif(); break;
@@ -745,13 +829,15 @@ public class FeitieIME extends InputMethodService {
 
     private void buildKeys() {
         String[][] L = layer == 0 ? LETTERS : layer == 1 ? SYM1 : SYM2;
+        if (layer == 0 && numRow) panelBox.addView(charRow(SYM1[0], 0));
         panelBox.addView(charRow(L[0], 0));
         panelBox.addView(charRow(L[1], layer == 0 ? 0.5f : 0));
 
         LinearLayout r3 = row();
         if (layer == 0) {
-            KeyView sh = key(shift == 2 ? "⇪" : "⇧", 1.5f, true);
-            if (shift > 0) { sh.setBackground(ripple(cAcc, dp(7))); sh.setTextColor(cOnAcc); }
+            KeyView sh = key("", 1.5f, true);
+            if (shift > 0) sh.setBackground(ripple(cAcc, dp(7)));
+            setIcon(sh, shift == 2 ? R.drawable.ic_capslock : R.drawable.ic_shift, shift > 0 ? cOnAcc : cText);
             sh.setOnClickListener(v -> { tap(); onShift(); });
             r3.addView(sh);
         } else {
@@ -768,7 +854,7 @@ public class FeitieIME extends InputMethodService {
         mode.setOnClickListener(v -> { tap(); layer = layer == 0 ? 1 : 0; renderPanel(); });
         r4.addView(mode);
         r4.addView(charKey(",", 1f));
-        r4.addView(spaceKey(zh ? "拼音" : "English", 4.5f));
+        r4.addView(spaceKey(zh ? "拼音 · 26键" : "English", 4.5f));
         r4.addView(charKey(".", 1f));
         r4.addView(langKey(1.1f));
         r4.addView(enterKey(1.5f));
@@ -794,6 +880,7 @@ public class FeitieIME extends InputMethodService {
         final boolean letter = layer == 0 && s.length() == 1 && Character.isLetter(s.charAt(0));
         String lbl = letter ? (shift > 0 ? s.toUpperCase() : s) : shown(s);
         KeyView t = key(lbl, w, false);
+        t.preview = lbl;
         final String alt = layer == 0 ? DOWN.get(s) : null;
         if (alt != null) t.hint = shown(alt);
         t.setOnTouchListener(swipe(() -> { if (letter) onLetter(s); else onSymbol(s); },
@@ -810,14 +897,21 @@ public class FeitieIME extends InputMethodService {
                     y0[0] = e.getRawY();
                     v.setPressed(true);
                     tap();
+                    showPreview(v, null);
+                    return true;
+                case MotionEvent.ACTION_MOVE:
+                    if (downAction != null && v instanceof KeyView && ((KeyView) v).hint != null)
+                        showPreview(v, e.getRawY() - y0[0] > dp(20) ? ((KeyView) v).hint : null);   // 往下滑 → 泡泡变成标点
                     return true;
                 case MotionEvent.ACTION_UP:
                     v.setPressed(false);
+                    hidePreview();
                     if (downAction != null && e.getRawY() - y0[0] > dp(20)) downAction.run();
                     else tapAction.run();
                     return true;
                 case MotionEvent.ACTION_CANCEL:
                     v.setPressed(false);
+                    hidePreview();
                     return true;
             }
             return true;
@@ -825,7 +919,8 @@ public class FeitieIME extends InputMethodService {
     }
 
     private KeyView deleteKey(float w) {
-        KeyView del = key("⌫", w, true);
+        KeyView del = key("", w, true);
+        setIcon(del, R.drawable.ic_backspace, cText);
         del.setOnTouchListener((v, e) -> {
             switch (e.getActionMasked()) {
                 case MotionEvent.ACTION_DOWN:
@@ -848,8 +943,9 @@ public class FeitieIME extends InputMethodService {
     /** 空白键：点 = 空格 / 选第一个；左右滑 = 移光标 */
     private KeyView spaceKey(String label, float w) {
         KeyView space = key(label, w, false);
-        space.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13 * fontPct / 100f);
-        space.setTextColor(cText2);
+        space.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12 * fontPct / 100f);
+        space.setTextColor(KbTheme.alpha(cText2, 70));
+        spaceView = space;
         final float[] x0 = new float[1];
         final boolean[] moved = new boolean[1];
         space.setOnTouchListener((v, e) -> {
@@ -900,6 +996,7 @@ public class FeitieIME extends InputMethodService {
             zh = !zh;
             cloud.setZhMode(zh);
             renderAll();
+            flashSpace();
         });
         lang.setOnLongClickListener(v -> { toggleLayout(); return true; });
         return lang;
@@ -910,14 +1007,25 @@ public class FeitieIME extends InputMethodService {
         t9 = !t9;
         sp.edit().putString("layout", t9 ? "9" : "26").apply();
         if (t9 && !zh) { zh = true; cloud.setZhMode(true); }
-        Toast.makeText(this, t9 ? "9 键" : "26 键", Toast.LENGTH_SHORT).show();
         renderAll();
+        flashSpace();
+    }
+
+    /** 切换模式时空白键闪一下，一眼看到现在是什么 */
+    private void flashSpace() {
+        final TextView sv = spaceView;
+        if (sv == null) return;
+        sv.setTextColor(cAcc);
+        sv.setScaleX(1.08f);
+        sv.setScaleY(1.08f);
+        sv.animate().scaleX(1f).scaleY(1f).setDuration(260).start();
+        main.postDelayed(() -> sv.setTextColor(KbTheme.alpha(cText2, 70)), 700);
     }
 
     private KeyView enterKey(float w) {
-        KeyView enter = key(searchMode ? "搜" : "⏎", w, true);
+        KeyView enter = key("", w, true);
         enter.setBackground(ripple(cAcc, dp(7)));
-        enter.setTextColor(cOnAcc);
+        setIcon(enter, searchMode ? R.drawable.ic_search : R.drawable.ic_return, cOnAcc);
         enter.setOnClickListener(v -> { tap(); onEnter(); });
         return enter;
     }
@@ -986,7 +1094,7 @@ public class FeitieIME extends InputMethodService {
         KeyView mode = key("?123", 1.3f, true);
         mode.setOnClickListener(v -> { tap(); if (comp.length() > 0) commitRaw(); layer = 1; renderAll(); });
         r4.addView(mode);
-        r4.addView(spaceKey("空格", 4f));
+        r4.addView(spaceKey("拼音 · 9键", 4f));
         r4.addView(langKey(1.1f));
         r4.addView(enterKey(1.4f));
         panelBox.addView(r4);
@@ -2028,6 +2136,11 @@ public class FeitieIME extends InputMethodService {
             Cloud.Item newest = items.get(0);
             if (prev > 0 && !cloud.device().equals(newest.device)) {
                 freshId = newest.id;
+                bubble = newest;
+                final long bid = newest.id;
+                main.postDelayed(() -> {
+                    if (bubble != null && bubble.id == bid) { bubble = null; if (comp.length() == 0 && !searchMode) renderStrip(); }
+                }, 5000);
                 if (!newest.isImage()) putLocalClip(newest.content);
             }
             cloud.setLastId(top);
@@ -2159,6 +2272,42 @@ public class FeitieIME extends InputMethodService {
         return t;
     }
 
+    private Drawable icon(int res, int color) {
+        Drawable d = getDrawable(res).mutate();
+        d.setTint(color);
+        return d;
+    }
+
+    private void setIcon(KeyView k, int res, int color) {
+        k.icon = icon(res, color);
+        k.iconSize = dp(22 * fontPct / 100f);
+    }
+
+    /** 线条图标按钮（导航条 / 上面那行） */
+    private View iconBtn(int res, boolean on, boolean dot, float sizeDp, View.OnClickListener l, View.OnLongClickListener ll) {
+        android.widget.FrameLayout f = new android.widget.FrameLayout(this);
+        ImageView iv = new ImageView(this);
+        iv.setImageDrawable(icon(res, on ? cAcc : cText2));
+        int sz = dp(sizeDp);
+        android.widget.FrameLayout.LayoutParams ip = new android.widget.FrameLayout.LayoutParams(sz, sz, Gravity.CENTER);
+        f.addView(iv, ip);
+        if (dot) {   // 有新东西：右上角小蓝点
+            View d = new View(this);
+            GradientDrawable g = new GradientDrawable();
+            g.setShape(GradientDrawable.OVAL);
+            g.setColor(cAcc);
+            d.setBackground(g);
+            android.widget.FrameLayout.LayoutParams dp8 = new android.widget.FrameLayout.LayoutParams(dp(8), dp(8), Gravity.CENTER);
+            dp8.leftMargin = sz / 2 + dp(2);
+            dp8.bottomMargin = sz / 2 + dp(2);
+            f.addView(d, dp8);
+        }
+        f.setBackground(ripple(on ? KbTheme.alpha(cAcc, 20) : 0x00000000, dp(14)));
+        f.setOnClickListener(v -> { tap(); l.onClick(v); });
+        if (ll != null) f.setOnLongClickListener(ll);
+        return f;
+    }
+
     private RippleDrawable ripple(int color, int radius) {
         GradientDrawable bg = new GradientDrawable();
         bg.setColor(color);
@@ -2171,13 +2320,37 @@ public class FeitieIME extends InputMethodService {
 
     private void openSettings() {
         Intent i = new Intent(this, SettingsActivity.class);
-        i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+        i.putExtra("tab", 2);
+        i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_SINGLE_TOP | Intent.FLAG_ACTIVITY_CLEAR_TOP);
         startActivity(i);
     }
 
     private void pickInputMethod() {
         InputMethodManager imm = (InputMethodManager) getSystemService(Context.INPUT_METHOD_SERVICE);
         if (imm != null) imm.showInputMethodPicker();
+    }
+
+    /** 按住的键上方冒出放大的字 */
+    private void showPreview(View v, String override) {
+        if (!popupOn || preview == null || frame == null || !(v instanceof KeyView)) return;
+        String txt = override != null ? override : ((KeyView) v).preview;
+        if (txt == null || txt.isEmpty()) return;
+        int[] a = new int[2], b = new int[2];
+        v.getLocationInWindow(a);
+        frame.getLocationInWindow(b);
+        int w = Math.max(dp(48), (int) (v.getWidth() * 1.25f)), h = (int) (v.getHeight() * 1.55f);
+        android.widget.FrameLayout.LayoutParams lp = (android.widget.FrameLayout.LayoutParams) preview.getLayoutParams();
+        if (lp.width != w || lp.height != h) { lp.width = w; lp.height = h; preview.setLayoutParams(lp); }
+        preview.setText(txt);
+        preview.setTextSize(TypedValue.COMPLEX_UNIT_SP, (txt.length() > 2 ? 20 : 28) * fontPct / 100f);
+        preview.setPadding(0, 0, 0, h - v.getHeight());   // 字放在泡泡上半部，不被手指挡住
+        preview.setX(a[0] - b[0] - (w - v.getWidth()) / 2f);
+        preview.setY(Math.max(0, a[1] - b[1] - h + v.getHeight()));
+        preview.setVisibility(View.VISIBLE);
+    }
+
+    private void hidePreview() {
+        if (preview != null) preview.setVisibility(View.GONE);
     }
 
     /** 震动（强度在设定调，0 = 关） */
