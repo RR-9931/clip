@@ -1,0 +1,157 @@
+package com.weihang.feitie;
+
+import android.content.Context;
+import android.content.SharedPreferences;
+import android.os.Build;
+import android.util.Base64;
+
+import org.json.JSONArray;
+import org.json.JSONObject;
+
+import java.io.ByteArrayOutputStream;
+import java.io.InputStream;
+import java.io.OutputStream;
+import java.net.HttpURLConnection;
+import java.net.URL;
+import java.nio.charset.StandardCharsets;
+import java.util.ArrayList;
+import java.util.List;
+
+/** 跟 Supabase 讲话 + 存设定。网络的方法都要在背景线程叫。 */
+public class Cloud {
+
+    public static final int MAX_LEN = 200000;
+
+    public static class Item {
+        public long id;
+        public String content;
+        public String device;
+        public String createdAt;
+    }
+
+    private final SharedPreferences sp;
+
+    public Cloud(Context c) {
+        sp = c.getApplicationContext().getSharedPreferences("feitie", Context.MODE_PRIVATE);
+    }
+
+    public String url() { return sp.getString("u", ""); }
+    public String key() { return sp.getString("k", ""); }
+    public String room() { return sp.getString("r", ""); }
+
+    public boolean ready() {
+        return url().startsWith("https://") && !key().isEmpty() && room().length() >= 24;
+    }
+
+    public String device() {
+        String d = sp.getString("dev", "");
+        return d.isEmpty() ? "手机 " + Build.MODEL : d;
+    }
+
+    public void setDevice(String d) { sp.edit().putString("dev", d.trim()).apply(); }
+
+    public long lastId() { return sp.getLong("lastId", 0); }
+    public void setLastId(long id) { sp.edit().putLong("lastId", id).apply(); }
+
+    /** 最后一次「本机剪贴板 ↔ 云端」同步过的内容，用来防止自己传给自己 */
+    public String lastLocal() { return sp.getString("lastLocal", ""); }
+    public void setLastLocal(String s) {
+        if (s != null && s.length() < 20000) sp.edit().putString("lastLocal", s).apply();
+        else sp.edit().putString("lastLocal", s == null ? "" : "#" + s.hashCode() + ":" + s.length()).apply();
+    }
+    public boolean sameAsLastLocal(String s) {
+        if (s == null) return true;
+        String l = lastLocal();
+        if (s.length() < 20000) return s.equals(l);
+        return l.equals("#" + s.hashCode() + ":" + s.length());
+    }
+
+    /** 解析 FEITIE1:xxxx 配对码 → {url, key, room} */
+    public static String[] parsePair(String code) throws Exception {
+        String s = code == null ? "" : code.replaceAll("\\s+", "");
+        int i = s.indexOf("FEITIE1:");
+        if (i < 0) throw new Exception("这不是飞贴的配对码（要以 FEITIE1: 开头）");
+        s = s.substring(i + 8);
+        byte[] b;
+        try {
+            b = Base64.decode(s, Base64.URL_SAFE | Base64.NO_WRAP | Base64.NO_PADDING);
+        } catch (IllegalArgumentException e) {
+            throw new Exception("配对码坏掉了，是不是没 copy 完整？");
+        }
+        JSONObject j = new JSONObject(new String(b, StandardCharsets.UTF_8));
+        String u = j.getString("u").replaceAll("/+$", "");
+        return new String[]{u, j.getString("k"), j.getString("r")};
+    }
+
+    public void savePair(String[] p) {
+        sp.edit().putString("u", p[0]).putString("k", p[1]).putString("r", p[2])
+                .putLong("lastId", 0).apply();
+    }
+
+    private static String readAll(InputStream is) throws Exception {
+        ByteArrayOutputStream bo = new ByteArrayOutputStream();
+        byte[] buf = new byte[8192];
+        int n;
+        while ((n = is.read(buf)) > 0) bo.write(buf, 0, n);
+        is.close();
+        return new String(bo.toByteArray(), StandardCharsets.UTF_8);
+    }
+
+    private String rpc(String fn, JSONObject body) throws Exception {
+        if (!ready()) throw new Exception("还没配对");
+        HttpURLConnection c = (HttpURLConnection) new URL(url() + "/rest/v1/rpc/" + fn).openConnection();
+        try {
+            c.setConnectTimeout(8000);
+            c.setReadTimeout(12000);
+            c.setRequestMethod("POST");
+            c.setDoOutput(true);
+            c.setRequestProperty("Content-Type", "application/json");
+            c.setRequestProperty("apikey", key());
+            if (key().startsWith("eyJ")) c.setRequestProperty("Authorization", "Bearer " + key());
+            byte[] out = body.toString().getBytes(StandardCharsets.UTF_8);
+            OutputStream os = c.getOutputStream();
+            os.write(out);
+            os.close();
+            int code = c.getResponseCode();
+            InputStream is = code >= 400 ? c.getErrorStream() : c.getInputStream();
+            String txt = is == null ? "" : readAll(is);
+            if (code >= 400) {
+                String m = txt;
+                try { m = new JSONObject(txt).optString("message", txt); } catch (Exception ignored) { }
+                throw new Exception(code + " " + m);
+            }
+            return txt;
+        } finally {
+            c.disconnect();
+        }
+    }
+
+    public long push(String content) throws Exception {
+        JSONObject b = new JSONObject();
+        b.put("p_key", room());
+        b.put("p_content", content);
+        b.put("p_device", device());
+        String t = rpc("clip_push", b).trim();
+        try { return Long.parseLong(t); } catch (NumberFormatException e) { return 0; }
+    }
+
+    /** 拿 since 之后的，最新的在前面 */
+    public List<Item> pull(long since, int limit) throws Exception {
+        JSONObject b = new JSONObject();
+        b.put("p_key", room());
+        b.put("p_since", since);
+        b.put("p_limit", limit);
+        JSONArray a = new JSONArray(rpc("clip_pull", b));
+        List<Item> out = new ArrayList<>();
+        for (int i = 0; i < a.length(); i++) {
+            JSONObject o = a.getJSONObject(i);
+            Item it = new Item();
+            it.id = o.getLong("id");
+            it.content = o.optString("content", "");
+            it.device = o.isNull("device") ? "" : o.optString("device", "");
+            it.createdAt = o.optString("created_at", "");
+            out.add(it);
+        }
+        return out;
+    }
+}

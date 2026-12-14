@@ -1,0 +1,39 @@
+plugins { id 'com.android.application' }
+
+def runNo = Integer.parseInt(System.getenv('GITHUB_RUN_NUMBER') ?: '1')
+
+android {
+    namespace 'com.weihang.feitie'
+    compileSdk 34
+    defaultConfig {
+        applicationId 'com.weihang.feitie'
+        minSdk 29
+        targetSdk 34
+        versionCode runNo
+        versionName "1.0.${runNo}"
+    }
+    // 固定签名：每次 GitHub 重新打包都是同一把钥匙，手机可以直接覆盖安装
+    signingConfigs {
+        fixed {
+            storeFile file('feitie.keystore')
+            storePassword 'feitie2026'
+            keyAlias 'feitie'
+            keyPassword 'feitie2026'
+        }
+    }
+    buildTypes {
+        debug { signingConfig signingConfigs.fixed }
+        release {
+            signingConfig signingConfigs.fixed
+            minifyEnabled false
+        }
+    }
+    compileOptions {
+        sourceCompatibility JavaVersion.VERSION_17
+        targetCompatibility JavaVersion.VERSION_17
+    }
+    lint {
+        checkReleaseBuilds false
+        abortOnError false
+    }
+}

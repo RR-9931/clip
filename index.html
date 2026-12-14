@@ -1,0 +1,668 @@
+<!DOCTYPE html>
+<html lang="zh">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<title>飞贴</title>
+<link rel="manifest" href="manifest.json">
+<link rel="icon" href="icon.svg">
+<link rel="apple-touch-icon" href="icon-192.png">
+<meta name="theme-color" content="#2F7DE1">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<script>
+(function(){var t=null;try{t=localStorage.getItem('mm-theme')}catch(e){}
+if(t==='light'||t==='dark')document.documentElement.dataset.theme=t;})();
+</script>
+<style>
+:root{--bg:#F3F5F9;--card:#fff;--ink:#161A22;--ink2:#4A5260;--line:#E1E6EE;--acc:#2F7DE1;--accSoft:#E4EEFC;--onAcc:#fff;--bad:#B3261E;--ok:#1E7B4A;--r:22px}
+@media (prefers-color-scheme:dark){html:not([data-theme=light]){--bg:#0F1216;--card:#1A1E25;--ink:#EEF1F5;--ink2:#B4BCC8;--line:#2A303A;--acc:#6AA8FF;--accSoft:#1D2A3E;--onAcc:#0B1424;--bad:#FF8A80;--ok:#6FD89E}}
+html[data-theme=dark]{--bg:#0F1216;--card:#1A1E25;--ink:#EEF1F5;--ink2:#B4BCC8;--line:#2A303A;--acc:#6AA8FF;--accSoft:#1D2A3E;--onAcc:#0B1424;--bad:#FF8A80;--ok:#6FD89E}
+*{box-sizing:border-box;-webkit-tap-highlight-color:transparent}
+html,body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.5 system-ui,-apple-system,"PingFang SC","Microsoft YaHei","Noto Sans SC",sans-serif}
+header{position:sticky;top:0;z-index:5;display:flex;align-items:center;gap:10px;padding:calc(env(safe-area-inset-top) + 12px) 18px 10px;background:var(--bg)}
+header h1{margin:0;font-size:22px;letter-spacing:.5px}
+header h1 span{color:var(--acc)}
+#pill{margin-left:auto;font-size:13px;padding:4px 10px;border-radius:99px;background:var(--card);color:var(--ink2);border:1px solid var(--line);max-width:60vw;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+#pill.ok{color:var(--ok)} #pill.err{color:var(--bad)}
+main{max-width:720px;margin:0 auto;padding:4px 14px calc(env(safe-area-inset-bottom) + 92px)}
+.card{background:var(--card);border-radius:var(--r);padding:16px;margin:0 0 12px;border:1px solid var(--line)}
+.card h3{margin:0 0 8px;font-size:16px}
+.muted{color:var(--ink2);font-size:14px}
+textarea,input[type=text],select{width:100%;font:inherit;color:var(--ink);background:var(--bg);border:1px solid var(--line);border-radius:14px;padding:10px 12px;outline:none}
+textarea:focus,input:focus{border-color:var(--acc)}
+#ta{min-height:76px;resize:vertical}
+.row{display:flex;gap:8px;flex-wrap:wrap;margin-top:10px;align-items:center}
+button{font:inherit;border:0;border-radius:14px;padding:10px 14px;cursor:pointer;background:var(--accSoft);color:var(--ink)}
+button.pri{background:var(--acc);color:var(--onAcc);font-weight:600}
+button.bad{background:transparent;color:var(--bad);border:1px solid var(--line)}
+button:active{transform:scale(.97)}
+button[disabled]{opacity:.5}
+.grow{flex:1}
+.err{color:var(--bad);font-size:14px;margin-top:6px;white-space:pre-wrap;word-break:break-word}
+.err:empty{display:none}
+.item{cursor:pointer;position:relative;transition:border-color .2s}
+.item:hover{border-color:var(--acc)}
+.item .txt{white-space:pre-wrap;word-break:break-word;display:-webkit-box;-webkit-line-clamp:6;-webkit-box-orient:vertical;overflow:hidden}
+.item.open .txt{display:block}
+.item .meta{display:flex;align-items:center;gap:8px;margin-top:8px;font-size:13px;color:var(--ink2)}
+.item .meta .acts{margin-left:auto;display:flex;gap:6px}
+.item .meta button{padding:4px 10px;font-size:13px;border-radius:10px}
+.item.fresh{border-color:var(--acc);box-shadow:0 0 0 2px var(--accSoft)}
+.tag{background:var(--accSoft);color:var(--ink);border-radius:8px;padding:0 6px;font-size:12px}
+.empty{text-align:center;color:var(--ink2);padding:40px 10px}
+nav{position:fixed;left:0;right:0;bottom:0;display:flex;justify-content:center;gap:8px;padding:10px 14px calc(env(safe-area-inset-bottom) + 10px);background:var(--bg);border-top:1px solid var(--line);z-index:6}
+nav button{flex:1;max-width:220px;background:transparent;color:var(--ink2);font-weight:600}
+nav button.on{background:var(--accSoft);color:var(--ink)}
+details{margin-top:6px} summary{cursor:pointer;color:var(--ink2);font-size:14px;list-style:none}
+summary::-webkit-details-marker{display:none}
+details ol,details p{margin:6px 0 0;padding-left:20px;color:var(--ink2);font-size:14px}
+details p{padding-left:0}
+code{background:var(--bg);border:1px solid var(--line);border-radius:6px;padding:0 5px;font-size:13px;word-break:break-all}
+.opt{display:flex;gap:10px;align-items:center;padding:10px;border:1px solid var(--line);border-radius:14px;margin-top:8px;cursor:pointer}
+.opt input{width:18px;height:18px;accent-color:var(--acc)}
+.switch{display:flex;align-items:center;gap:12px}
+.switch input{width:22px;height:22px;accent-color:var(--acc)}
+#toast{position:fixed;left:50%;bottom:calc(env(safe-area-inset-bottom) + 84px);transform:translate(-50%,20px);background:var(--ink);color:var(--bg);padding:10px 16px;border-radius:14px;font-size:14px;opacity:0;pointer-events:none;transition:.25s;z-index:9;max-width:90vw}
+#toast.on{opacity:1;transform:translate(-50%,0)}
+@keyframes pop{from{opacity:0;transform:translateY(-8px) scale(.98)}to{opacity:1;transform:none}}
+.item.new{animation:pop .35s ease-out}
+@media (prefers-reduced-motion:reduce){*{animation:none!important;transition:none!important}}
+[hidden]{display:none!important}
+</style>
+</head>
+<body>
+<header><h1>飞<span>贴</span></h1><span id="pill">…</span></header>
+<main>
+  <!-- 第一次设定 -->
+  <section id="pgSetup" hidden>
+    <div class="card">
+      <h3>第一次用？先建一个同步</h3>
+      <div class="muted">所有设备共用一把「同步密钥」。在这里建好，然后把配对码贴到其他设备。</div>
+      <div id="detList"></div>
+      <details id="manual"><summary>ⓘ 手动填 Supabase 网址和 anon key</summary>
+        <p>Supabase → Project Settings → API。用 anon / publishable key，<b>不要</b>用 service_role。</p>
+        <input type="text" id="mU" placeholder="https://xxxx.supabase.co" style="margin-top:8px">
+        <input type="text" id="mK" placeholder="anon key（eyJ… 或 sb_publishable_…）" style="margin-top:8px">
+      </details>
+      <div class="row"><button class="pri" id="bCreate">建立同步</button></div>
+      <div class="err" id="eCreate"></div>
+    </div>
+    <div class="card">
+      <h3>已经在别的设备建好了？</h3>
+      <textarea id="pairIn" placeholder="把配对码贴这里（FEITIE1:……）" style="min-height:64px"></textarea>
+      <div class="row"><button id="bPasteIn">📋 从剪贴板贴</button><button class="pri" id="bJoin">连接</button></div>
+      <div class="err" id="eJoin"></div>
+    </div>
+    <div class="card muted">
+      还没跑过 SQL 的话：Supabase → SQL Editor → 贴 <code>setup.sql</code> → Run。不然会看到 <code>Could not find the function</code>。
+    </div>
+  </section>
+
+  <!-- 剪贴板 -->
+  <section id="pgClip" hidden>
+    <div class="card">
+      <textarea id="ta" placeholder="打字，或者贴东西进来…"></textarea>
+      <div class="row">
+        <button id="bRead">📋 读剪贴板并发送</button>
+        <span class="grow"></span>
+        <button class="pri" id="bSend">发送</button>
+      </div>
+      <div class="err" id="eSend"></div>
+    </div>
+    <div id="list"></div>
+  </section>
+
+  <!-- 设定 -->
+  <section id="pgSet" hidden>
+    <div class="card">
+      <h3>这台设备叫什么</h3>
+      <input type="text" id="devName" maxlength="30">
+      <div class="muted" style="margin-top:6px">列表上会显示「从哪里来的」。</div>
+    </div>
+    <div class="card">
+      <h3>配对其他设备</h3>
+      <div class="row"><button class="pri" id="bCopyPair">复制配对码</button><button id="bShowPair">显示</button></div>
+      <div id="pairShow" hidden style="margin-top:8px"><code id="pairTxt"></code></div>
+      <details><summary>ⓘ 怎么用</summary>
+        <p>在 iPad / 另一个浏览器打开这个网页 → 「已经在别的设备建好了？」→ 贴配对码。Android 键盘和 Windows 小程序也是用这串。</p>
+        <p>⚠️ 拿到这串的人就能看你的剪贴板，别乱发。</p>
+      </details>
+    </div>
+    <div class="card">
+      <h3>📱 Android 键盘</h3>
+      <div class="row"><a id="apkLink" href="https://github.com/RR-9931/clip/releases/latest/download/feitie.apk"><button class="pri">下载 APK</button></a></div>
+      <details><summary>ⓘ 安装 + 设定步骤</summary>
+        <ol>
+          <li>下载 → 安装（会问「允许安装未知来源」，允许 Samsung Internet / Chrome）。</li>
+          <li>打开「飞贴」app → 贴配对码 → 保存。</li>
+          <li>按「启用键盘」打开飞贴，再按「切换成飞贴」。</li>
+          <li>键盘上面那条就是云剪贴板，点一下直接打进去。🌐 键切回你的中文键盘。</li>
+          <li>额外：选字的菜单里会有「飞贴」；下拉快捷开关可以加「飞贴·发送 / 接收」。</li>
+        </ol>
+      </details>
+    </div>
+    <div class="card">
+      <h3>💻 Windows 自动同步</h3>
+      <div class="muted">装了之后：电脑 Ctrl+C 自动飞去手机；手机 copy 的，电脑直接 Ctrl+V。</div>
+      <div class="row"><button class="pri" id="bPyw">下载 feitie.pyw（已填好配对码）</button></div>
+      <details><summary>ⓘ 安装步骤</summary>
+        <ol>
+          <li>电脑要有 Python 3（python.org 装的，勾 “Add to PATH”）。</li>
+          <li>Win+R → 输入 <code>shell:startup</code> → 把 feitie.pyw 放进那个文件夹。</li>
+          <li>双击它一次（或重开机）。没有窗口是正常的，它在背景跑。</li>
+          <li>出问题看 <code>%APPDATA%\feitie\log.txt</code>。</li>
+        </ol>
+      </details>
+    </div>
+    <div class="card">
+      <label class="switch"><input type="checkbox" id="autoCopy"><span>收到别台设备的新东西时，自动复制（这个网页开着、在最前面才行）</span></label>
+    </div>
+    <div class="card">
+      <h3>外观</h3>
+      <select id="theme"><option value="">跟手机</option><option value="light">浅色</option><option value="dark">深色</option></select>
+    </div>
+    <div class="card">
+      <div class="row" style="margin-top:0"><button class="bad" id="bClear">清空云端全部</button><button class="bad" id="bLeave">这台设备断开</button></div>
+      <div class="err" id="eDanger"></div>
+    </div>
+  </section>
+</main>
+<nav id="nav" hidden><button data-p="clip" class="on">剪贴板</button><button data-p="set">设定</button></nav>
+<div id="toast"></div>
+
+<script type="text/plain" id="pyw"># 飞贴 · Windows 自动同步
+# 电脑 copy → 自动飞去云端；手机/iPad copy 的 → 自动进电脑剪贴板，直接 Ctrl+V。
+# 只用 Python 自带的东西，不用 pip。用 pythonw 跑就没有黑窗口。
+# 开机自动跑：Win+R → 输入 shell:startup → 把这个文件放进去。
+# 纪录在 %APPDATA%\feitie\log.txt
+
+PAIR = "__PAIR__"          # 网页「设定」里下载的版本会自动填好
+DEVICE = "__DEV__"         # 这台电脑在列表里显示的名字
+
+import base64, json, os, sys, time, traceback, urllib.request, urllib.error
+
+POLL_CLOUD = 2.0   # 几秒问一次云端
+POLL_LOCAL = 0.5   # 几秒看一次本机剪贴板
+MAX_LEN = 200000
+
+LOG_DIR = os.path.join(os.environ.get("APPDATA") or os.path.expanduser("~"), "feitie")
+os.makedirs(LOG_DIR, exist_ok=True)
+LOG = os.path.join(LOG_DIR, "log.txt")
+
+
+def log(*a):
+    line = time.strftime("%Y-%m-%d %H:%M:%S ") + " ".join(str(x) for x in a)
+    try:
+        if os.path.exists(LOG) and os.path.getsize(LOG) > 300_000:
+            os.replace(LOG, LOG + ".old")
+        with open(LOG, "a", encoding="utf-8") as f:
+            f.write(line + "\n")
+    except Exception:
+        pass
+    if sys.stdout:
+        try:
+            print(line)
+        except Exception:
+            pass
+
+
+def parse_pair(code):
+    s = "".join(code.split())
+    i = s.find("FEITIE1:")
+    if i < 0:
+        raise ValueError("配对码要以 FEITIE1: 开头")
+    s = s[i + 8:]
+    s += "=" * (-len(s) % 4)
+    j = json.loads(base64.urlsafe_b64decode(s).decode("utf-8"))
+    return j["u"].rstrip("/"), j["k"], j["r"]
+
+
+# ---------- Windows 剪贴板（ctypes） ----------
+class WinClip:
+    CF_UNICODETEXT = 13
+    GMEM_MOVEABLE = 0x0002
+
+    def __init__(self):
+        import ctypes
+        from ctypes import wintypes as w
+        self.ct = ctypes
+        u = ctypes.WinDLL("user32", use_last_error=True)
+        k = ctypes.WinDLL("kernel32", use_last_error=True)
+        u.OpenClipboard.argtypes = [w.HWND]; u.OpenClipboard.restype = w.BOOL
+        u.CloseClipboard.restype = w.BOOL
+        u.EmptyClipboard.restype = w.BOOL
+        u.IsClipboardFormatAvailable.argtypes = [w.UINT]; u.IsClipboardFormatAvailable.restype = w.BOOL
+        u.GetClipboardData.argtypes = [w.UINT]; u.GetClipboardData.restype = w.HANDLE
+        u.SetClipboardData.argtypes = [w.UINT, w.HANDLE]; u.SetClipboardData.restype = w.HANDLE
+        u.GetClipboardSequenceNumber.restype = w.DWORD
+        k.GlobalAlloc.argtypes = [w.UINT, ctypes.c_size_t]; k.GlobalAlloc.restype = w.HGLOBAL
+        k.GlobalLock.argtypes = [w.HGLOBAL]; k.GlobalLock.restype = w.LPVOID
+        k.GlobalUnlock.argtypes = [w.HGLOBAL]; k.GlobalUnlock.restype = w.BOOL
+        k.GlobalFree.argtypes = [w.HGLOBAL]; k.GlobalFree.restype = w.HGLOBAL
+        k.CreateMutexW.argtypes = [w.LPVOID, w.BOOL, w.LPCWSTR]; k.CreateMutexW.restype = w.HANDLE
+        self.u, self.k = u, k
+
+    def single_instance(self):
+        self._mutex = self.k.CreateMutexW(None, False, "Global\\FeitieClipSync")
+        return self.ct.get_last_error() != 183  # ERROR_ALREADY_EXISTS
+
+    def seq(self):
+        return self.u.GetClipboardSequenceNumber()
+
+    def _open(self):
+        for _ in range(20):           # 别的程序正在用剪贴板就等一下
+            if self.u.OpenClipboard(None):
+                return True
+            time.sleep(0.05)
+        return False
+
+    def get(self):
+        if not self._open():
+            return None
+        try:
+            if not self.u.IsClipboardFormatAvailable(self.CF_UNICODETEXT):
+                return None
+            h = self.u.GetClipboardData(self.CF_UNICODETEXT)
+            if not h:
+                return None
+            p = self.k.GlobalLock(h)
+            if not p:
+                return None
+            try:
+                return self.ct.wstring_at(p)
+            finally:
+                self.k.GlobalUnlock(h)
+        finally:
+            self.u.CloseClipboard()
+
+    def set(self, text):
+        data = text.encode("utf-16-le") + b"\x00\x00"
+        if not self._open():
+            return False
+        try:
+            self.u.EmptyClipboard()
+            h = self.k.GlobalAlloc(self.GMEM_MOVEABLE, len(data))
+            p = self.k.GlobalLock(h)
+            self.ct.memmove(p, data, len(data))
+            self.k.GlobalUnlock(h)
+            if not self.u.SetClipboardData(self.CF_UNICODETEXT, h):
+                self.k.GlobalFree(h)
+                return False
+            return True
+        finally:
+            self.u.CloseClipboard()
+
+
+# ---------- 云端 ----------
+class Cloud:
+    def __init__(self, url, key, room, device):
+        self.url, self.key, self.room, self.device = url, key, room, device
+
+    def rpc(self, fn, body):
+        req = urllib.request.Request(self.url + "/rest/v1/rpc/" + fn,
+                                     data=json.dumps(body).encode("utf-8"), method="POST")
+        req.add_header("Content-Type", "application/json")
+        req.add_header("apikey", self.key)
+        if self.key.startswith("eyJ"):
+            req.add_header("Authorization", "Bearer " + self.key)
+        try:
+            with urllib.request.urlopen(req, timeout=10) as r:
+                t = r.read().decode("utf-8")
+        except urllib.error.HTTPError as e:
+            t = e.read().decode("utf-8", "replace")
+            try:
+                t = json.loads(t).get("message", t)
+            except Exception:
+                pass
+            raise RuntimeError(f"{e.code} {t}")
+        return json.loads(t) if t else None
+
+    def push(self, text):
+        return self.rpc("clip_push", {"p_key": self.room, "p_content": text, "p_device": self.device})
+
+    def pull(self, since, limit=20):
+        return self.rpc("clip_pull", {"p_key": self.room, "p_since": since, "p_limit": limit})
+
+
+def run(cloud, clip, sleep=time.sleep, now=time.monotonic, loops=None):
+    last_text = clip.get()          # 开着的时候剪贴板里的旧东西不上传
+    last_seq = clip.seq()
+    top = cloud.pull(0, 1)
+    last_id = top[0]["id"] if top else 0
+    log("开始同步。设备名：", cloud.device, "最新 id：", last_id)
+    next_cloud = 0.0
+    fails = 0
+    n = 0
+    while loops is None or n < loops:
+        n += 1
+        try:
+            # 1) 本机 copy 了新东西 → 上传
+            s = clip.seq()
+            if s != last_seq:
+                last_seq = s
+                t = clip.get()
+                if t and t != last_text and len(t) <= MAX_LEN:
+                    last_text = t
+                    nid = cloud.push(t)
+                    last_id = max(last_id, int(nid or 0))
+                    log("↑ 上传", repr(t[:40]))
+            # 2) 云端有别台设备的新东西 → 放进剪贴板
+            if now() >= next_cloud:
+                got = cloud.pull(last_id, 20) or []
+                if got:
+                    last_id = max(int(x["id"]) for x in got)
+                    it = got[0]  # 只看最新那条；最新是自己发的就不动剪贴板
+                    if it.get("device") != cloud.device and it["content"] != last_text:
+                        if clip.set(it["content"]):
+                            last_text = it["content"]
+                            last_seq = clip.seq()
+                            log("↓ 收到", it.get("device"), repr(it["content"][:40]))
+                next_cloud = now() + POLL_CLOUD
+            fails = 0
+        except Exception as e:
+            fails += 1
+            log("✗", e)
+            if fails == 1:
+                log(traceback.format_exc())
+            next_cloud = now() + min(60, 3 * fails)
+        sleep(POLL_LOCAL)
+
+
+def main():
+    pair = PAIR
+    if "__PAIR" in pair and len(sys.argv) > 1:
+        pair = sys.argv[1]
+    if "FEITIE1:" not in pair:
+        log("✗ 没有配对码。去飞贴网页「设定」下载已经填好的版本。")
+        return
+    url, key, room = parse_pair(pair)
+    device = DEVICE if "__DEV" not in DEVICE else "电脑"
+    clip = WinClip()
+    if not clip.single_instance():
+        log("已经有一个在跑了，这个退出。")
+        return
+    cloud = Cloud(url, key, room, device)
+    while True:
+        try:
+            run(cloud, clip)
+        except Exception as e:   # 开机时还没网络之类的，等一下再来
+            log("✗ 启动失败，30 秒后再试：", e)
+            time.sleep(30)
+
+
+if __name__ == "__main__":
+    main()
+</script>
+<script>
+'use strict';
+const $ = s => document.querySelector(s);
+const LS = {
+  get(k, d){ try{ const v = localStorage.getItem(k); return v == null ? d : JSON.parse(v); }catch(e){ return d; } },
+  set(k, v){ try{ localStorage.setItem(k, JSON.stringify(v)); }catch(e){} },
+  del(k){ try{ localStorage.removeItem(k); }catch(e){} }
+};
+let cfg = LS.get('fp.cfg', null);           // {u,k,r,dev,auto}
+let items = [], lastId = 0, busy = false, failN = 0, timer = null, freshIds = new Set(), openIds = new Set(), page = 'clip';
+
+/* ---------- 小工具 ---------- */
+const esc = s => String(s).replace(/[&<>"]/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
+function toast(t){ const el = $('#toast'); el.textContent = t; el.classList.add('on'); clearTimeout(toast.h); toast.h = setTimeout(() => el.classList.remove('on'), 1800); }
+function ago(s){
+  const d = (Date.now() - new Date(s)) / 1000;
+  if (d < 45) return '刚刚';
+  if (d < 3600) return Math.round(d / 60) + ' 分钟前';
+  if (d < 86400) return Math.round(d / 3600) + ' 小时前';
+  const t = new Date(s); return (t.getMonth() + 1) + '/' + t.getDate();
+}
+function devIcon(d){ d = d || ''; return /手机|phone|android|galaxy|sm-/i.test(d) ? '📱' : /ipad|平板/i.test(d) ? '📟' : '💻'; }
+function defaultDev(){
+  const ua = navigator.userAgent;
+  if (/iPad/.test(ua) || (/Macintosh/.test(ua) && 'ontouchend' in document)) return 'iPad';
+  if (/iPhone/.test(ua)) return 'iPhone';
+  if (/Android/.test(ua)) return '手机网页';
+  return '电脑网页';
+}
+const b64u = s => { const b = new TextEncoder().encode(s); let x = ''; b.forEach(c => x += String.fromCharCode(c)); return btoa(x).replace(/\+/g,'-').replace(/\//g,'_').replace(/=+$/,''); };
+const unb64u = s => { s = s.replace(/-/g,'+').replace(/_/g,'/'); s += '='.repeat((4 - s.length % 4) % 4); return new TextDecoder().decode(Uint8Array.from(atob(s), c => c.charCodeAt(0))); };
+const pairCode = () => 'FEITIE1:' + b64u(JSON.stringify({u: cfg.u, k: cfg.k, r: cfg.r}));
+function parsePair(code){
+  const s = String(code || '').replace(/\s+/g, '');
+  const i = s.indexOf('FEITIE1:');
+  if (i < 0) throw new Error('这不是飞贴的配对码（要以 FEITIE1: 开头）');
+  let j; try { j = JSON.parse(unb64u(s.slice(i + 8))); } catch(e){ throw new Error('配对码坏掉了，是不是没 copy 完整？'); }
+  if (!j.u || !j.k || !j.r) throw new Error('配对码缺东西');
+  return {u: j.u.replace(/\/+$/, ''), k: j.k, r: j.r};
+}
+function newRoomKey(){
+  const A = 'ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz23456789';
+  const v = crypto.getRandomValues(new Uint8Array(40)); let s = '';
+  v.forEach(x => s += A[x % A.length]); return s;
+}
+async function copyText(t){
+  try { await navigator.clipboard.writeText(t); return true; } catch(e){}
+  const ta = document.createElement('textarea'); ta.value = t; ta.setAttribute('readonly', '');
+  ta.style.cssText = 'position:fixed;top:0;opacity:0'; document.body.appendChild(ta); ta.select();
+  let ok = false; try { ok = document.execCommand('copy'); } catch(e){} ta.remove(); return ok;
+}
+async function readClip(){
+  if (!navigator.clipboard || !navigator.clipboard.readText) throw new Error('这个浏览器不给读剪贴板，长按输入框贴上去再按发送');
+  return await navigator.clipboard.readText();
+}
+
+/* ---------- 云端 ---------- */
+async function rpc(fn, body, c){
+  c = c || cfg;
+  const h = {'Content-Type': 'application/json', apikey: c.k};
+  if (c.k.startsWith('eyJ')) h.Authorization = 'Bearer ' + c.k;
+  let r;
+  try { r = await fetch(c.u + '/rest/v1/rpc/' + fn, {method: 'POST', headers: h, body: JSON.stringify(body)}); }
+  catch(e){ throw new Error('连不到 Supabase：' + e.message); }
+  const t = await r.text();
+  if (!r.ok){
+    let m = t; try { const j = JSON.parse(t); m = j.message || j.msg || j.error_description || j.error || t; } catch(e){}
+    throw new Error(r.status + ' ' + m);
+  }
+  return t ? JSON.parse(t) : null;
+}
+function setPill(kind, msg){
+  const p = $('#pill'); p.className = kind || '';
+  p.textContent = kind === 'ok' ? '● 已同步' : kind === 'err' ? '● ' + msg : msg || '…';
+  p.title = msg || '';
+}
+async function pull(full){
+  if (!cfg || busy) return;
+  busy = true;
+  try {
+    const since = full ? 0 : lastId;
+    const got = await rpc('clip_pull', {p_key: cfg.r, p_since: since, p_limit: full ? 80 : 30}) || [];
+    let fresh = [];
+    if (full) items = got;
+    else if (got.length){
+      fresh = got.filter(x => x.id > lastId && x.device !== cfg.dev);
+      items = got.concat(items).slice(0, 200);
+    }
+    if (items[0]) lastId = Math.max(lastId, items[0].id);
+    fresh.forEach(x => freshIds.add(x.id));
+    failN = 0; setPill('ok');
+    if (full || got.length) render(new Set(got.map(x => x.id)), full);
+    if (fresh.length && cfg.auto && document.hasFocus()){
+      if (await copyText(fresh[0].content)) toast('收到 ' + (fresh[0].device || '') + ' 的，已复制');
+    }
+  } catch(e){ failN++; setPill('err', e.message); }
+  finally { busy = false; }
+}
+function loop(){
+  clearTimeout(timer);
+  if (!cfg || document.hidden) return;
+  timer = setTimeout(async () => { await pull(false); loop(); }, failN ? Math.min(30000, 3000 * failN) : 2000);
+}
+async function send(text){
+  text = String(text || '');
+  if (!text.trim()) throw new Error('空的，发什么发');
+  if (text.length > 200000) throw new Error('太长了（超过 20 万字）');
+  await rpc('clip_push', {p_key: cfg.r, p_content: text, p_device: cfg.dev});
+  await pull(false);
+}
+
+/* ---------- 画面 ---------- */
+function render(newIds, full){
+  const el = $('#list');
+  if (!items.length){ el.innerHTML = '<div class="empty">还是空的。<br>在任何一台设备 copy 点东西，或者上面打字发送。</div>'; return; }
+  el.innerHTML = items.map(x => {
+    const mine = x.device === cfg.dev;
+    const long = x.content.length > 300 || x.content.split('\n').length > 6;
+    return `<div class="card item${openIds.has(x.id) ? ' open' : ''}${freshIds.has(x.id) ? ' fresh' : ''}${newIds && newIds.has(x.id) && !full ? ' new' : ''}" data-id="${x.id}">
+      <div class="txt">${esc(x.content)}</div>
+      <div class="meta"><span>${devIcon(x.device)} ${esc(x.device || '?')}${mine ? ' <span class="tag">这台</span>' : ''} · ${ago(x.created_at)}</span>
+      <span class="acts">${long ? `<button data-a="open">${openIds.has(x.id) ? '收起' : '展开'}</button>` : ''}<button data-a="del">删</button></span></div></div>`;
+  }).join('');
+}
+$('#list').addEventListener('click', async e => {
+  const card = e.target.closest('.item'); if (!card) return;
+  const id = +card.dataset.id, it = items.find(x => x.id === id); if (!it) return;
+  const a = e.target.closest('button') && e.target.closest('button').dataset.a;
+  if (a === 'open'){ openIds.has(id) ? openIds.delete(id) : openIds.add(id); render(); return; }
+  if (a === 'del'){
+    try { await rpc('clip_delete', {p_key: cfg.r, p_id: id}); items = items.filter(x => x.id !== id); render(); }
+    catch(err){ toast('删不到：' + err.message); }
+    return;
+  }
+  freshIds.delete(id); card.classList.remove('fresh');
+  toast(await copyText(it.content) ? '复制了 ✓' : '复制失败，长按自己选');
+});
+
+function show(p){
+  page = p;
+  $('#pgSetup').hidden = !!cfg;
+  $('#nav').hidden = !cfg;
+  $('#pgClip').hidden = !cfg || p !== 'clip';
+  $('#pgSet').hidden = !cfg || p !== 'set';
+  document.querySelectorAll('#nav button').forEach(b => b.classList.toggle('on', b.dataset.p === p));
+  if (!cfg){ setPill('', '还没配对'); renderSetup(); }
+  if (cfg && p === 'set'){
+    $('#devName').value = cfg.dev; $('#autoCopy').checked = !!cfg.auto;
+    let t = null; try { t = localStorage.getItem('mm-theme'); } catch(e){}
+    $('#theme').value = t === 'light' || t === 'dark' ? t : '';
+  }
+}
+$('#nav').addEventListener('click', e => { const b = e.target.closest('button'); if (b) show(b.dataset.p); });
+
+/* ---------- 第一次设定 ---------- */
+function detect(){
+  const out = [], seen = new Set();
+  for (let i = 0; i < localStorage.length; i++){
+    const key = localStorage.key(i); let v;
+    try { v = JSON.parse(localStorage.getItem(key)); } catch(e){ continue; }
+    if (!v || typeof v !== 'object') continue;
+    const strs = [];
+    (function walk(o, d){ if (d > 3) return; for (const x of Object.values(o)){ if (typeof x === 'string') strs.push(x); else if (x && typeof x === 'object') walk(x, d + 1); } })(v, 0);
+    const u = strs.find(s => /^https:\/\/[a-z0-9-]+\.supabase\.co\/?$/i.test(s));
+    const k = strs.find(s => {
+      if (/^sb_publishable_\w+$/.test(s)) return true;
+      if (!/^eyJ[\w-]+\.[\w-]+\.[\w-]+$/.test(s)) return false;
+      try { return JSON.parse(unb64u(s.split('.')[1])).role === 'anon'; } catch(e){ return false; }
+    });
+    if (u && k && !seen.has(u)){
+      seen.add(u);
+      const name = /^sz/.test(key) ? '书斋的项目（推荐）' : /^shzgl/.test(key) ? '事后诸葛亮 / 钱簿的项目' : key;
+      out.push({u: u.replace(/\/$/, ''), k, name});
+    }
+  }
+  out.sort((a, b) => (b.name.includes('推荐') ? 1 : 0) - (a.name.includes('推荐') ? 1 : 0));
+  return out;
+}
+let detected = [];
+function renderSetup(){
+  detected = detect();
+  $('#detList').innerHTML = detected.map((d, i) => `<label class="opt"><input type="radio" name="det" value="${i}"${i === 0 ? ' checked' : ''}>
+    <span><b>${esc(d.name)}</b><br><span class="muted">${esc(d.u.replace('https://', ''))}</span></span></label>`).join('')
+    + (detected.length ? '' : '<div class="muted" style="margin-top:8px">这个浏览器没找到你其他 app 的 Supabase 设定，请手动填 ↓</div>');
+  if (!detected.length) $('#manual').open = true;
+}
+async function tryConnect(c, errEl, btn){
+  errEl.textContent = ''; btn.disabled = true;
+  try {
+    await rpc('clip_pull', {p_key: c.r, p_since: 0, p_limit: 1}, c);
+    cfg = Object.assign({dev: defaultDev(), auto: false}, c);
+    LS.set('fp.cfg', cfg);
+    toast('连上了 ✓'); start();
+  } catch(e){
+    errEl.textContent = e.message + (/function/i.test(e.message) ? '\n→ 先去 Supabase SQL Editor 跑 setup.sql' : '');
+  } finally { btn.disabled = false; }
+}
+$('#bCreate').onclick = () => {
+  const mu = $('#mU').value.trim().replace(/\/+$/, ''), mk = $('#mK').value.trim();
+  let base;
+  if ($('#manual').open && mu && mk) base = {u: mu, k: mk};
+  else { const r = document.querySelector('input[name=det]:checked'); base = r ? detected[+r.value] : null; }
+  if (!base){ $('#eCreate').textContent = '先选一个项目，或手动填网址和 key'; return; }
+  if (!/^https:\/\//.test(base.u)){ $('#eCreate').textContent = '网址要 https:// 开头'; return; }
+  tryConnect({u: base.u, k: base.k, r: newRoomKey()}, $('#eCreate'), $('#bCreate'));
+};
+$('#bPasteIn').onclick = async () => { try { $('#pairIn').value = await readClip(); } catch(e){ $('#eJoin').textContent = e.message; } };
+$('#bJoin').onclick = () => {
+  let c; try { c = parsePair($('#pairIn').value); } catch(e){ $('#eJoin').textContent = e.message; return; }
+  tryConnect(c, $('#eJoin'), $('#bJoin'));
+};
+
+/* ---------- 剪贴板页 ---------- */
+$('#bSend').onclick = async () => {
+  $('#eSend').textContent = '';
+  try { await send($('#ta').value); $('#ta').value = ''; toast('飞出去了 ✈'); } catch(e){ $('#eSend').textContent = e.message; }
+};
+$('#ta').addEventListener('keydown', e => { if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) $('#bSend').click(); });
+$('#bRead').onclick = async () => {
+  $('#eSend').textContent = '';
+  try { const t = await readClip(); await send(t); toast('剪贴板飞出去了 ✈'); } catch(e){ $('#eSend').textContent = e.message; }
+};
+
+/* ---------- 设定页 ---------- */
+$('#devName').onchange = () => { const v = $('#devName').value.trim(); if (v){ cfg.dev = v; LS.set('fp.cfg', cfg); toast('改好了'); render(); } };
+$('#autoCopy').onchange = () => { cfg.auto = $('#autoCopy').checked; LS.set('fp.cfg', cfg); };
+$('#theme').onchange = () => {
+  const v = $('#theme').value;
+  try { v ? localStorage.setItem('mm-theme', v) : localStorage.removeItem('mm-theme'); } catch(e){}
+  if (v) document.documentElement.dataset.theme = v; else delete document.documentElement.dataset.theme;
+};
+$('#bCopyPair').onclick = async () => toast(await copyText(pairCode()) ? '配对码复制了，拿去别的设备贴' : '复制失败，按「显示」自己选');
+$('#bShowPair').onclick = () => { $('#pairTxt').textContent = pairCode(); $('#pairShow').hidden = !$('#pairShow').hidden; };
+$('#bPyw').onclick = () => {
+  const src = $('#pyw').textContent.replace('"__PAIR__"', JSON.stringify(pairCode())).replace('"__DEV__"', JSON.stringify('电脑'));
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(new Blob([src], {type: 'text/x-python;charset=utf-8'}));
+  a.download = 'feitie.pyw'; document.body.appendChild(a); a.click(); a.remove();
+  setTimeout(() => URL.revokeObjectURL(a.href), 4000);
+};
+$('#bClear').onclick = async () => {
+  if (!confirm('云端全部清空？所有设备都会看不到，救不回来的。')) return;
+  try { await rpc('clip_delete', {p_key: cfg.r, p_id: null}); items = []; render(); toast('清空了'); }
+  catch(e){ $('#eDanger').textContent = e.message; }
+};
+$('#bLeave').onclick = () => {
+  if (!confirm('这台设备断开？云端的东西不会删，之后用配对码可以再连。')) return;
+  LS.del('fp.cfg'); cfg = null; items = []; lastId = 0; clearTimeout(timer); show('clip');
+};
+
+/* ---------- 开始 ---------- */
+async function handleShare(){
+  const q = new URLSearchParams(location.search);
+  const parts = [q.get('title'), q.get('text'), q.get('url')].filter(Boolean);
+  if (!parts.length) return;
+  history.replaceState(null, '', location.pathname);
+  const uniq = parts.filter((p, i) => !parts.slice(0, i).some(o => o.includes(p)));
+  try { await send(uniq.join('\n')); toast('分享的东西飞出去了 ✈'); } catch(e){ toast('发不到：' + e.message); }
+}
+async function start(){
+  show('clip');
+  setPill('', '同步中…');
+  await pull(true);
+  await handleShare();
+  loop();
+}
+document.addEventListener('visibilitychange', () => { if (!document.hidden && cfg){ pull(false).then(loop); } else clearTimeout(timer); });
+setInterval(() => { if (cfg && !document.hidden && page === 'clip') render(); }, 60000);
+if (cfg) start(); else show('clip');
+if ('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js').catch(() => {});
+</script>
+</body>
+</html>
