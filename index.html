@@ -170,8 +170,9 @@ code{background:var(--bg);border:1px solid var(--line);border-radius:6px;padding
 <nav id="nav" hidden><button data-p="clip" class="on">剪贴板</button><button data-p="set">设定</button></nav>
 <div id="toast"></div>
 
-<script type="text/plain" id="pyw"># 飞贴 · Windows 自动同步
+<script type="text/plain" id="pyw"># 飞贴 · Windows 自动同步 + Ctrl+Shift+V 云剪贴板
 # 电脑 copy → 自动飞去云端；手机/iPad copy 的 → 自动进电脑剪贴板，直接 Ctrl+V。
+# Ctrl+Shift+V → 跳出最近 15 条云剪贴板，点一条（或按 1-9 / ↑↓ Enter）直接贴进正在打字的地方。
 # 只用 Python 自带的东西，不用 pip。用 pythonw 跑就没有黑窗口。
 # 开机自动跑：Win+R → 输入 shell:startup → 把这个文件放进去。
 # 纪录在 %APPDATA%\feitie\log.txt
@@ -179,11 +180,13 @@ code{background:var(--bg);border:1px solid var(--line);border-radius:6px;padding
 PAIR = "__PAIR__"          # 网页「设定」里下载的版本会自动填好
 DEVICE = "__DEV__"         # 这台电脑在列表里显示的名字
 
-import base64, json, os, sys, time, traceback, urllib.request, urllib.error
+import base64, json, os, sys, time, threading, queue, traceback, urllib.request, urllib.error
+from datetime import datetime, timezone
 
 POLL_CLOUD = 2.0   # 几秒问一次云端
 POLL_LOCAL = 0.5   # 几秒看一次本机剪贴板
 MAX_LEN = 200000
+RECENT_N = 15
 
 LOG_DIR = os.path.join(os.environ.get("APPDATA") or os.path.expanduser("~"), "feitie")
 os.makedirs(LOG_DIR, exist_ok=True)
@@ -217,15 +220,15 @@ def parse_pair(code):
     return j["u"].rstrip("/"), j["k"], j["r"]
 
 
-# ---------- Windows 剪贴板（ctypes） ----------
-class WinClip:
+# ---------- Windows（ctypes） ----------
+class Win:
     CF_UNICODETEXT = 13
     GMEM_MOVEABLE = 0x0002
 
     def __init__(self):
         import ctypes
         from ctypes import wintypes as w
-        self.ct = ctypes
+        self.ct, self.w = ctypes, w
         u = ctypes.WinDLL("user32", use_last_error=True)
         k = ctypes.WinDLL("kernel32", use_last_error=True)
         u.OpenClipboard.argtypes = [w.HWND]; u.OpenClipboard.restype = w.BOOL
@@ -235,17 +238,30 @@ class WinClip:
         u.GetClipboardData.argtypes = [w.UINT]; u.GetClipboardData.restype = w.HANDLE
         u.SetClipboardData.argtypes = [w.UINT, w.HANDLE]; u.SetClipboardData.restype = w.HANDLE
         u.GetClipboardSequenceNumber.restype = w.DWORD
+        u.GetForegroundWindow.restype = w.HWND
+        u.SetForegroundWindow.argtypes = [w.HWND]; u.SetForegroundWindow.restype = w.BOOL
+        u.GetAncestor.argtypes = [w.HWND, w.UINT]; u.GetAncestor.restype = w.HWND
+        u.IsWindow.argtypes = [w.HWND]; u.IsWindow.restype = w.BOOL
+        u.RegisterHotKey.argtypes = [w.HWND, ctypes.c_int, w.UINT, w.UINT]; u.RegisterHotKey.restype = w.BOOL
+        u.GetMessageW.argtypes = [ctypes.POINTER(w.MSG), w.HWND, w.UINT, w.UINT]; u.GetMessageW.restype = w.BOOL
+        u.GetCursorPos.argtypes = [ctypes.POINTER(w.POINT)]; u.GetCursorPos.restype = w.BOOL
+        u.keybd_event.argtypes = [w.BYTE, w.BYTE, w.DWORD, ctypes.c_size_t]
         k.GlobalAlloc.argtypes = [w.UINT, ctypes.c_size_t]; k.GlobalAlloc.restype = w.HGLOBAL
         k.GlobalLock.argtypes = [w.HGLOBAL]; k.GlobalLock.restype = w.LPVOID
         k.GlobalUnlock.argtypes = [w.HGLOBAL]; k.GlobalUnlock.restype = w.BOOL
         k.GlobalFree.argtypes = [w.HGLOBAL]; k.GlobalFree.restype = w.HGLOBAL
         k.CreateMutexW.argtypes = [w.LPVOID, w.BOOL, w.LPCWSTR]; k.CreateMutexW.restype = w.HANDLE
         self.u, self.k = u, k
+        try:  # 高解析度屏幕不要糊
+            ctypes.WinDLL("shcore").SetProcessDpiAwareness(1)
+        except Exception:
+            pass
 
     def single_instance(self):
         self._mutex = self.k.CreateMutexW(None, False, "Global\\FeitieClipSync")
         return self.ct.get_last_error() != 183  # ERROR_ALREADY_EXISTS
 
+    # --- 剪贴板 ---
     def seq(self):
         return self.u.GetClipboardSequenceNumber()
 
@@ -292,6 +308,48 @@ class WinClip:
         finally:
             self.u.CloseClipboard()
 
+    # --- 快捷键 / 视窗 ---
+    def hotkey_loop(self, q):
+        MOD_CONTROL, MOD_SHIFT, MOD_NOREPEAT, WM_HOTKEY = 0x2, 0x4, 0x4000, 0x0312
+        if not self.u.RegisterHotKey(None, 1, MOD_CONTROL | MOD_SHIFT | MOD_NOREPEAT, 0x56):
+            log("✗ Ctrl+Shift+V 被别的程序占了，弹窗用不了（同步照常）。错误码", self.ct.get_last_error())
+            return
+        log("Ctrl+Shift+V 已登记")
+        msg = self.w.MSG()
+        while self.u.GetMessageW(self.ct.byref(msg), None, 0, 0) > 0:
+            if msg.message == WM_HOTKEY:
+                q.put(("show", self.u.GetForegroundWindow()))
+
+    def cursor(self):
+        pt = self.w.POINT()
+        self.u.GetCursorPos(self.ct.byref(pt))
+        return pt.x, pt.y
+
+    def focus(self, hwnd):
+        if not hwnd or not self.u.IsWindow(hwnd):
+            return
+        if not self.u.SetForegroundWindow(hwnd):
+            self.u.keybd_event(0x12, 0, 0, 0)   # 按一下 Alt，Windows 才肯换前景
+            self.u.keybd_event(0x12, 0, 2, 0)
+            self.u.SetForegroundWindow(hwnd)
+
+    def root_of(self, child_hwnd):
+        return self.u.GetAncestor(child_hwnd, 2)  # GA_ROOT
+
+    def paste(self):
+        ke = self.u.keybd_event
+        for vk in (0x10, 0x11, 0x12):  # 先放开 Shift / Ctrl / Alt
+            ke(vk, 0, 2, 0)
+        ke(0x11, 0, 0, 0); ke(0x56, 0, 0, 0); ke(0x56, 0, 2, 0); ke(0x11, 0, 2, 0)
+
+    def dark_mode(self):
+        try:
+            import winreg
+            k = winreg.OpenKey(winreg.HKEY_CURRENT_USER, r"Software\Microsoft\Windows\CurrentVersion\Themes\Personalize")
+            return winreg.QueryValueEx(k, "AppsUseLightTheme")[0] == 0
+        except Exception:
+            return False
+
 
 # ---------- 云端 ----------
 class Cloud:
@@ -324,10 +382,27 @@ class Cloud:
         return self.rpc("clip_pull", {"p_key": self.room, "p_since": since, "p_limit": limit})
 
 
-def run(cloud, clip, sleep=time.sleep, now=time.monotonic, loops=None):
-    last_text = clip.get()          # 开着的时候剪贴板里的旧东西不上传
-    last_seq = clip.seq()
-    top = cloud.pull(0, 1)
+class Shared:
+    """同步线程和弹窗共用的状态"""
+    def __init__(self):
+        self.lock = threading.Lock()
+        self.last_text = None
+        self.last_seq = None
+        self.recent = []      # 最新在前
+
+    def merge(self, got):
+        with self.lock:
+            ids = {x["id"] for x in got}
+            self.recent = (list(got) + [x for x in self.recent if x["id"] not in ids])[:RECENT_N]
+            self.recent.sort(key=lambda x: -x["id"])
+
+
+def run(cloud, clip, sh, sleep=time.sleep, now=time.monotonic, loops=None):
+    with sh.lock:
+        sh.last_text = clip.get()          # 开着的时候剪贴板里的旧东西不上传
+        sh.last_seq = clip.seq()
+    top = cloud.pull(0, RECENT_N) or []
+    sh.merge(top)
     last_id = top[0]["id"] if top else 0
     log("开始同步。设备名：", cloud.device, "最新 id：", last_id)
     next_cloud = 0.0
@@ -338,25 +413,37 @@ def run(cloud, clip, sleep=time.sleep, now=time.monotonic, loops=None):
         try:
             # 1) 本机 copy 了新东西 → 上传
             s = clip.seq()
-            if s != last_seq:
-                last_seq = s
+            t = None
+            with sh.lock:
+                changed = s != sh.last_seq
+                if changed:
+                    sh.last_seq = s
+            if changed:
                 t = clip.get()
-                if t and t != last_text and len(t) <= MAX_LEN:
-                    last_text = t
-                    nid = cloud.push(t)
-                    last_id = max(last_id, int(nid or 0))
-                    log("↑ 上传", repr(t[:40]))
+                with sh.lock:
+                    if t and t != sh.last_text and len(t) <= MAX_LEN:
+                        sh.last_text = t
+                    else:
+                        t = None
+            if t:
+                cloud.push(t)
+                log("↑ 上传", repr(t[:40]))
+                next_cloud = 0.0   # 马上拉一次，让弹窗也看到
             # 2) 云端有别台设备的新东西 → 放进剪贴板
             if now() >= next_cloud:
                 got = cloud.pull(last_id, 20) or []
                 if got:
                     last_id = max(int(x["id"]) for x in got)
+                    sh.merge(got)
                     it = got[0]  # 只看最新那条；最新是自己发的就不动剪贴板
-                    if it.get("device") != cloud.device and it["content"] != last_text:
-                        if clip.set(it["content"]):
-                            last_text = it["content"]
-                            last_seq = clip.seq()
-                            log("↓ 收到", it.get("device"), repr(it["content"][:40]))
+                    with sh.lock:
+                        take = it.get("device") != cloud.device and it["content"] != sh.last_text
+                        if take:
+                            sh.last_text = it["content"]
+                    if take and clip.set(it["content"]):
+                        with sh.lock:
+                            sh.last_seq = clip.seq()
+                        log("↓ 收到", it.get("device"), repr(it["content"][:40]))
                 next_cloud = now() + POLL_CLOUD
             fails = 0
         except Exception as e:
@@ -368,6 +455,199 @@ def run(cloud, clip, sleep=time.sleep, now=time.monotonic, loops=None):
         sleep(POLL_LOCAL)
 
 
+# ---------- Ctrl+Shift+V 弹窗 ----------
+def ago(iso):
+    try:
+        t = datetime.fromisoformat(str(iso).replace("Z", "+00:00"))
+        d = (datetime.now(timezone.utc) - t).total_seconds()
+    except Exception:
+        return ""
+    if d < 45: return "刚刚"
+    if d < 3600: return f"{round(d / 60)} 分钟前"
+    if d < 86400: return f"{round(d / 3600)} 小时前"
+    return t.astimezone().strftime("%m/%d")
+
+
+def dev_icon(d):
+    s = (d or "").lower()
+    if "手机" in s or "phone" in s or "android" in s: return "📱"
+    if "ipad" in s or "平板" in s: return "📟"
+    return "💻"
+
+
+THEMES = {
+    False: dict(bg="#F3F5F9", card="#FFFFFF", hi="#E4EEFC", ink="#161A22", ink2="#4A5260", acc="#2F7DE1", line="#E1E6EE"),
+    True:  dict(bg="#0F1216", card="#1A1E25", hi="#1D2A3E", ink="#EEF1F5", ink2="#B4BCC8", acc="#6AA8FF", line="#2A303A"),
+}
+
+
+class Popup:
+    W = 440
+
+    def __init__(self, tk, root, sh, device, on_pick, dark=False):
+        self.tk, self.root, self.sh, self.device, self.on_pick = tk, root, sh, device, on_pick
+        self.c = THEMES[bool(dark)]
+        self.top = None
+        self.rows = []
+        self.sel = 0
+        self.items = []
+
+    def show(self, x, y):
+        tk, c = self.tk, self.c
+        self.hide()
+        with self.sh.lock:
+            self.items = list(self.sh.recent)
+        top = self.top = tk.Toplevel(self.root)
+        top.overrideredirect(True)
+        top.attributes("-topmost", True)
+        top.configure(bg=c["line"])
+        box = tk.Frame(top, bg=c["bg"])
+        box.pack(fill="both", expand=True, padx=1, pady=1)
+
+        head = tk.Frame(box, bg=c["bg"])
+        head.pack(fill="x", padx=14, pady=(10, 6))
+        tk.Label(head, text="飞贴 · 云剪贴板", bg=c["bg"], fg=c["ink"], font=("Microsoft YaHei UI", 11, "bold")).pack(side="left")
+        tk.Label(head, text="1-9 / ↑↓ Enter · Esc 关", bg=c["bg"], fg=c["ink2"], font=("Microsoft YaHei UI", 9)).pack(side="right")
+
+        self.rows = []
+        if not self.items:
+            tk.Label(box, text="云剪贴板是空的，去手机 copy 点东西", bg=c["bg"], fg=c["ink2"],
+                     font=("Microsoft YaHei UI", 10), pady=24).pack(fill="x")
+        for i, it in enumerate(self.items):
+            self.rows.append(self._row(box, i, it))
+        tk.Frame(box, bg=c["bg"], height=8).pack()
+
+        self.sel = 0
+        self._paint()
+        top.bind("<Escape>", lambda e: self.hide())
+        top.bind("<Up>", lambda e: self._move(-1))
+        top.bind("<Down>", lambda e: self._move(1))
+        top.bind("<Return>", lambda e: self._pick(self.sel))
+        for k in range(1, 10):
+            top.bind(str(k), lambda e, k=k: self._pick(k - 1))
+        top.bind("<FocusOut>", lambda e: top.after(150, self._maybe_hide))
+
+        top.update_idletasks()
+        h = top.winfo_reqheight()
+        sw, shh = top.winfo_screenwidth(), top.winfo_screenheight()
+        x = max(8, min(x - 30, sw - self.W - 8))
+        y = max(8, min(y + 16, shh - h - 48))
+        top.geometry(f"{self.W}x{h}+{x}+{y}")
+        top.deiconify()
+        top.lift()
+        top.focus_force()
+        return top
+
+    def _row(self, parent, i, it):
+        tk, c = self.tk, self.c
+        f = tk.Frame(parent, bg=c["card"], cursor="hand2")
+        f.pack(fill="x", padx=10, pady=3)
+        num = tk.Label(f, text=str(i + 1) if i < 9 else "", width=2, bg=c["card"], fg=c["acc"],
+                       font=("Segoe UI", 11, "bold"))
+        num.pack(side="left", padx=(8, 2), pady=8, anchor="n")
+        body = tk.Frame(f, bg=c["card"])
+        body.pack(side="left", fill="x", expand=True, padx=(2, 10), pady=6)
+        txt = it["content"].strip().replace("\r", "")
+        lines = txt.split("\n")
+        show = " ⏎ ".join(l.strip() for l in lines[:3])
+        if len(show) > 110:
+            show = show[:110] + "…"
+        t = tk.Label(body, text=show, bg=c["card"], fg=c["ink"], anchor="w", justify="left",
+                     wraplength=self.W - 90, font=("Microsoft YaHei UI", 10))
+        t.pack(fill="x")
+        mine = it.get("device") == self.device
+        meta = f"{dev_icon(it.get('device'))} {it.get('device') or '?'}{' · 这台' if mine else ''} · {ago(it.get('created_at'))}"
+        m = tk.Label(body, text=meta, bg=c["card"], fg=c["ink2"], anchor="w", font=("Microsoft YaHei UI", 8))
+        m.pack(fill="x")
+        ws = [f, num, body, t, m]
+        for w in ws:
+            w.bind("<Button-1>", lambda e, i=i: self._pick(i))
+            w.bind("<Enter>", lambda e, i=i: self._hover(i))
+        return ws
+
+    def _paint(self):
+        for i, ws in enumerate(self.rows):
+            bg = self.c["hi"] if i == self.sel else self.c["card"]
+            for w in ws:
+                w.configure(bg=bg)
+
+    def _hover(self, i):
+        self.sel = i
+        self._paint()
+
+    def _move(self, d):
+        if self.rows:
+            self.sel = (self.sel + d) % len(self.rows)
+            self._paint()
+
+    def _pick(self, i):
+        if 0 <= i < len(self.items):
+            it = self.items[i]
+            self.hide()
+            self.on_pick(it)
+
+    def _maybe_hide(self):
+        if self.top is not None and self.top.focus_get() is None:
+            self.hide()
+
+    def hide(self):
+        if self.top is not None:
+            try:
+                self.top.destroy()
+            except Exception:
+                pass
+            self.top = None
+
+
+def popup_main(win, cloud, sh):
+    """主线程：tkinter 弹窗。没 tkinter 就只做同步。"""
+    try:
+        import tkinter as tk
+    except Exception:
+        log("✗ 这个 Python 没装 tkinter，Ctrl+Shift+V 弹窗用不了（同步照常）")
+        while True:
+            time.sleep(3600)
+    q = queue.Queue()
+    threading.Thread(target=win.hotkey_loop, args=(q,), daemon=True).start()
+    root = tk.Tk()
+    root.withdraw()
+    state = {"target": None}
+
+    def pick(it):
+        content = it["content"]
+        with sh.lock:
+            sh.last_text = content          # 不要被当成「电脑新 copy」再传上去
+        ok = win.set(content)
+        with sh.lock:
+            sh.last_seq = win.seq()
+        root.update()
+        win.focus(state["target"])
+        if ok:
+            root.after(120, win.paste)
+        log("⇢ 贴上", it.get("device"), repr(content[:40]))
+
+    pop = Popup(tk, root, sh, cloud.device, pick, win.dark_mode())
+
+    def poll():
+        try:
+            while True:
+                cmd, hwnd = q.get_nowait()
+                if cmd == "show":
+                    state["target"] = hwnd
+                    pop.c = THEMES[win.dark_mode()]
+                    x, y = win.cursor()
+                    top = pop.show(x, y)
+                    top.update()
+                    win.focus(win.root_of(top.winfo_id()))
+                    top.focus_force()
+        except queue.Empty:
+            pass
+        root.after(60, poll)
+
+    root.after(60, poll)
+    root.mainloop()
+
+
 def main():
     pair = PAIR
     if "__PAIR" in pair and len(sys.argv) > 1:
@@ -377,17 +657,23 @@ def main():
         return
     url, key, room = parse_pair(pair)
     device = DEVICE if "__DEV" not in DEVICE else "电脑"
-    clip = WinClip()
-    if not clip.single_instance():
+    win = Win()
+    if not win.single_instance():
         log("已经有一个在跑了，这个退出。")
         return
     cloud = Cloud(url, key, room, device)
-    while True:
-        try:
-            run(cloud, clip)
-        except Exception as e:   # 开机时还没网络之类的，等一下再来
-            log("✗ 启动失败，30 秒后再试：", e)
-            time.sleep(30)
+    sh = Shared()
+
+    def sync():
+        while True:
+            try:
+                run(cloud, win, sh)
+            except Exception as e:   # 开机时还没网络之类的，等一下再来
+                log("✗ 启动失败，30 秒后再试：", e)
+                time.sleep(30)
+
+    threading.Thread(target=sync, daemon=True).start()
+    popup_main(win, cloud, sh)
 
 
 if __name__ == "__main__":
