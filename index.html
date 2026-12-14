@@ -177,6 +177,7 @@ code{background:var(--bg);border:1px solid var(--line);border-radius:6px;padding
 # 开机自动跑：Win+R → 输入 shell:startup → 把这个文件放进去。
 # 纪录在 %APPDATA%\feitie\log.txt
 
+VERSION = "2.1"            # log 里会写这个版本号
 PAIR = "__PAIR__"          # 网页「设定」里下载的版本会自动填好
 DEVICE = "__DEV__"         # 这台电脑在列表里显示的名字
 
@@ -310,6 +311,12 @@ class Win:
 
     # --- 快捷键 / 视窗 ---
     def hotkey_loop(self, q):
+        try:
+            self._hotkey_loop(q)
+        except Exception:
+            log("✗ 快捷键线程出错：\n" + traceback.format_exc())
+
+    def _hotkey_loop(self, q):
         MOD_CONTROL, MOD_SHIFT, MOD_NOREPEAT, WM_HOTKEY = 0x2, 0x4, 0x4000, 0x0312
         if not self.u.RegisterHotKey(None, 1, MOD_CONTROL | MOD_SHIFT | MOD_NOREPEAT, 0x56):
             log("✗ Ctrl+Shift+V 被别的程序占了，弹窗用不了（同步照常）。错误码", self.ct.get_last_error())
@@ -604,6 +611,7 @@ def popup_main(win, cloud, sh):
     try:
         import tkinter as tk
     except Exception:
+        log(traceback.format_exc())
         log("✗ 这个 Python 没装 tkinter，Ctrl+Shift+V 弹窗用不了（同步照常）")
         while True:
             time.sleep(3600)
@@ -642,6 +650,8 @@ def popup_main(win, cloud, sh):
                     top.focus_force()
         except queue.Empty:
             pass
+        except Exception:
+            log("✗ 弹窗出错：\n" + traceback.format_exc())
         root.after(60, poll)
 
     root.after(60, poll)
@@ -655,6 +665,8 @@ def main():
     if "FEITIE1:" not in pair:
         log("✗ 没有配对码。去飞贴网页「设定」下载已经填好的版本。")
         return
+    log(f"飞贴电脑版 v{VERSION} 启动（Python {sys.version.split()[0]}）")
+    threading.excepthook = lambda a: log("✗ 线程出错：\n" + "".join(traceback.format_exception(a.exc_type, a.exc_value, a.exc_traceback)))
     url, key, room = parse_pair(pair)
     device = DEVICE if "__DEV" not in DEVICE else "电脑"
     win = Win()
@@ -673,7 +685,12 @@ def main():
                 time.sleep(30)
 
     threading.Thread(target=sync, daemon=True).start()
-    popup_main(win, cloud, sh)
+    try:
+        popup_main(win, cloud, sh)
+    except Exception:
+        log("✗ 弹窗出错（同步照常）：\n" + traceback.format_exc())
+        while True:
+            time.sleep(3600)
 
 
 if __name__ == "__main__":
