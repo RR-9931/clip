@@ -111,7 +111,28 @@ public class SettingsActivity extends Activity {
             if (vb.hasAmplitudeControl()) vb.vibrate(VibrationEffect.createOneShot(14, Math.max(1, st * 255 / 100)));
             else vb.vibrate(VibrationEffect.createOneShot(6 + st / 6, VibrationEffect.DEFAULT_AMPLITUDE));
         }));
+        box.addView(text("9 键左边那栏的标点（用空格隔开，顺序就是排列顺序；留空 = 默认）", 14));
+        final EditText tp = new EditText(this);
+        tp.setSingleLine(true);
+        tp.setHint("， 。 ？ ！ 、 ： ； ～ … “ ” （ ）");
+        tp.setText(sp.getString("t9punct", ""));
+        box.addView(tp);
+        box.addView(button("保存 9 键标点", v -> { sp.edit().putString("t9punct", tp.getText().toString().trim()).apply(); say("✓ 存好了"); }));
         box.addView(text("改完之后，把键盘收起来再打开就会更新。", 13));
+
+        // 截图
+        box.addView(header("📸 截图自动飞"));
+        box.addView(text("开了之后，手机截图会自动飞去电脑（电脑会直接放进剪贴板，Ctrl+V 就有）。"
+                + "要飞键是你现在用的键盘才会动；要允许读取相片。", 14));
+        shotBox = new android.widget.CheckBox(this);
+        shotBox.setText("手机截图自动飞去电脑");
+        shotBox.setChecked(sp.getBoolean("autoShot", false) && canReadImages());
+        shotBox.setOnCheckedChangeListener((b2, on) -> {
+            if (on && !canReadImages()) { requestPermissions(new String[]{imagePerm()}, 7); return; }
+            sp.edit().putBoolean("autoShot", on).apply();
+            say(on ? "✓ 截图会自动飞（键盘收起再打开后生效）" : "截图不自动飞了");
+        });
+        box.addView(shotBox);
 
         // ⑤ 快捷短语
         box.addView(header("⑤ 快捷短语"));
@@ -129,7 +150,7 @@ public class SettingsActivity extends Activity {
 
         // ⑥ 词库云同步
         box.addView(header("⑥ 词库云同步"));
-        box.addView(text("你常选的字、自己造的词、快捷短语、常用 emoji 存到云端。换手机 / 重装也不用重新训练。"
+        box.addView(text("你常选的字、自己造的词、学到的英文词、快捷短语、常用 emoji 存到云端。换手机 / 重装也不用重新训练。"
                 + "键盘每 30 分钟会自己同步一次，这里可以马上同步。", 14));
         box.addView(button("马上同步", v -> {
             say("同步中…（第一次要载词库，等几秒）");
@@ -180,6 +201,10 @@ public class SettingsActivity extends Activity {
                 + "• 「中/英」键切换中英文。中文模式的标点是全角（，。？！）。\n"
                 + "• 😊 = emoji（🕘 是你最常用的），里面再按 GIF。\n"
                 + "• 每个键往下滑 = 键角落那个数字 / 标点。空白键左右滑 = 移光标。\n"
+                + "• 键盘上面那排：📋 云剪贴板（有新东西会亮）、译、📝 快捷短语、😊、GIF、🌐、⚙。\n"
+                + "• 拼音选了几个词之后按删除 = 取消最后一个选词；9 键「重输」= 全部不要。\n"
+                + "• 打一长串拼音，第一个候选就是整句。\n"
+                + "• 中英混输：中文模式直接打英文单词（meeting、okay、deadline…），英文会出现在候选里。没有的词按 ⏎ 打出来一次，以后就会记得。\n"
                 + "• 📝 = 快捷短语列表。「译」= 把输入框（或选起来的字）翻成英文 / 中文 / 马来文，可以直接替换。\n"
                 + "• 打字时候选里会跳 emoji（例如 haha → 😂），点了就换成 emoji。\n"
                 + "• 不在打字时，键盘上面那条 = 云剪贴板，点一下打进去；长按 = 放进手机剪贴板。\n"
@@ -248,6 +273,25 @@ public class SettingsActivity extends Activity {
             final String m = msg;
             runOnUiThread(() -> say(m));
         }).start();
+    }
+
+    private android.widget.CheckBox shotBox;
+
+    private static String imagePerm() {
+        return android.os.Build.VERSION.SDK_INT >= 33 ? "android.permission.READ_MEDIA_IMAGES" : "android.permission.READ_EXTERNAL_STORAGE";
+    }
+
+    private boolean canReadImages() {
+        return checkSelfPermission(imagePerm()) == android.content.pm.PackageManager.PERMISSION_GRANTED;
+    }
+
+    @Override public void onRequestPermissionsResult(int code, String[] perms, int[] res) {
+        super.onRequestPermissionsResult(code, perms, res);
+        if (code != 7) return;
+        boolean ok = res.length > 0 && res[0] == android.content.pm.PackageManager.PERMISSION_GRANTED;
+        cloud.prefs().edit().putBoolean("autoShot", ok).apply();
+        if (shotBox != null) shotBox.setChecked(ok);
+        say(ok ? "✓ 截图会自动飞（键盘收起再打开后生效）" : "✗ 没允许读取相片，截图飞不了");
     }
 
     private void say(String s) {
