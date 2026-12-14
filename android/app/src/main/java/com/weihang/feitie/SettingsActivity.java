@@ -122,8 +122,12 @@ public class SettingsActivity extends Activity {
 
         // 截图
         box.addView(header("📸 截图自动飞"));
-        box.addView(text("开了之后，手机截图会自动飞去电脑（电脑会直接放进剪贴板，Ctrl+V 就有）。"
-                + "要飞键是你现在用的键盘才会动；要允许读取相片。", 14));
+        box.addView(text("开了之后，手机一截图：① 自动放进手机剪贴板（长按输入框就能贴）② 飞去电脑（电脑直接 Ctrl+V）。\n"
+                + "• 要飞键是你现在用的键盘才会动（键盘收起来也可以）。\n"
+                + "• 问相片权限时要选「全部允许 / Allow all」，选「部分」的话它看不到新截图。\n"
+                + "• Samsung：设定 → 应用程序 → 飞键 → 电池 → 选「不受限制」，不然会被省电关掉。", 14));
+        shotState = text("", 13);
+        box.addView(shotState);
         shotBox = new android.widget.CheckBox(this);
         shotBox.setText("手机截图自动飞去电脑");
         shotBox.setChecked(sp.getBoolean("autoShot", false) && canReadImages());
@@ -133,6 +137,11 @@ public class SettingsActivity extends Activity {
             say(on ? "✓ 截图会自动飞（键盘收起再打开后生效）" : "截图不自动飞了");
         });
         box.addView(shotBox);
+        box.addView(button("打开飞键的电池设定", v -> {
+            try {
+                startActivity(new Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, android.net.Uri.parse("package:" + getPackageName())));
+            } catch (Exception e) { say("✗ " + e.getMessage()); }
+        }));
 
         // ⑤ 快捷短语
         box.addView(header("⑤ 快捷短语"));
@@ -222,6 +231,14 @@ public class SettingsActivity extends Activity {
     }
 
     private void refreshState() {
+        if (shotState != null) {
+            android.content.SharedPreferences sp = cloud.prefs();
+            String perm = canReadImages() ? "相片权限 ✓" : (android.os.Build.VERSION.SDK_INT >= 34
+                    && checkSelfPermission("android.permission.READ_MEDIA_VISUAL_USER_SELECTED") == android.content.pm.PackageManager.PERMISSION_GRANTED
+                    ? "相片权限只给了「部分」✗ → 要改成「全部允许」" : "相片权限 ✗");
+            shotState.setText("状态：" + perm + " · " + (sp.getBoolean("autoShot", false) ? "已开" : "没开")
+                    + "\n最近一次：" + sp.getString("shotLog", "（还没有）"));
+        }
         state.setText(cloud.ready()
                 ? "✓ 已配对 · " + cloud.url().replace("https://", "")
                 : "✗ 还没配对");
@@ -276,6 +293,7 @@ public class SettingsActivity extends Activity {
     }
 
     private android.widget.CheckBox shotBox;
+    private TextView shotState;
 
     private static String imagePerm() {
         return android.os.Build.VERSION.SDK_INT >= 33 ? "android.permission.READ_MEDIA_IMAGES" : "android.permission.READ_EXTERNAL_STORAGE";

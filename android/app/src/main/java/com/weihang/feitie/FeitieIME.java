@@ -224,7 +224,7 @@ public class FeitieIME extends InputMethodService {
     }
 
     private void updateShotObserver() {
-        boolean want = sp.getBoolean("autoShot", false) && cloud.ready() && canReadImages();
+        boolean want = sp.getBoolean("autoShot", false) && canReadImages();
         if (want && shotObserver == null) {
             shotObserver = new android.database.ContentObserver(main) {
                 @Override public void onChange(boolean self) {
@@ -268,19 +268,32 @@ public class FeitieIME extends InputMethodService {
 
     private void uploadNewShot() {
         long[] r = findShot();
-        if (r == null || r[0] <= sp.getLong("lastShot", 0) || r[1] > 60) return;
+        if (r == null) { sp.edit().putString("shotLog", "找不到截图（相片权限可能只给了「部分」）").apply(); return; }
+        if (r[0] <= sp.getLong("lastShot", 0) || r[1] > 60) return;
         sp.edit().putLong("lastShot", r[0]).apply();
         Uri u = android.content.ContentUris.withAppendedId(android.provider.MediaStore.Images.Media.EXTERNAL_CONTENT_URI, r[0]);
-        main.post(() -> setStatus("📸 截图上传中…", false));
+        main.post(() -> setStatus("📸 截图处理中…", false));
         String err = null;
         try {
             Object[] p = Img.prepare(this, u);
-            cloud.pushImage((byte[]) p[0], (String) p[1], (String) p[2]);
-        } catch (Exception e) { err = e.getMessage(); }
+            // ① 放进手机剪贴板（任何 app 长按都可以贴）
+            final File f = Img.shareFile(this, "shot" + r[0] + "." + Img.ext((String) p[1]), (byte[]) p[0]);
+            final Uri su = Img.uriOf(f);
+            cloud.setLastLocal("img:" + su);
+            main.post(() -> {
+                try { cm.setPrimaryClip(ClipData.newUri(getContentResolver(), "飞贴截图", su)); } catch (Exception ignored) { }
+            });
+            // ② 飞去电脑 / iPad
+            if (cloud.ready()) cloud.pushImage((byte[]) p[0], (String) p[1], (String) p[2]);
+            sp.edit().putString("shotLog", "✓ " + new java.text.SimpleDateFormat("HH:mm:ss").format(new java.util.Date()) + " 截图 " + p[2]).apply();
+        } catch (Exception e) {
+            err = e.getMessage();
+            sp.edit().putString("shotLog", "✗ " + err).apply();
+        }
         final String er = err;
         main.post(() -> {
             if (er != null) setStatus("✗ 截图上传失败：" + er, true);
-            else { setStatus("📸 截图飞出去了", false); pull(false); }
+            else { setStatus("📸 截图已进剪贴板 + 飞去电脑", false); pull(false); }
         });
     }
 
@@ -360,6 +373,15 @@ public class FeitieIME extends InputMethodService {
             panelBox.setLayoutParams(new LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, dp(4 * rowH())));
         }
         updateShotObserver();
+        boolean sameField = info.fieldId == lastFieldId && info.packageName != null && info.packageName.equals(lastPkg);
+        lastFieldId = info.fieldId;
+        lastPkg = info.packageName;
+        // 有些 app（例如输入框变高的时候）会把输入「重启」：同一个框、还在打拼音 → 接回去，不要清掉
+        if (restarting && sameField && comp.length() > 0 && !searchMode && reattachComposing(info)) {
+            visible = true;
+            if (root != null) { renderHead(); renderStrip(); }
+            return;
+        }
         comp.setLength(0);
         picks.clear();
         pickRaw.clear();
@@ -434,10 +456,33 @@ public class FeitieIME extends InputMethodService {
             left.setTextColor(statusBad ? cBad : cText2);
             left.setText(statusText);
             headBox.addView(smallBtn("⟳", v -> pull(true)));
+            headBox.addView(smallBtn("🌐", v -> switchToNextInputMethod(false), v -> { pickInputMethod(); return true; }));
+            headBox.addView(smallBtn("⚙", v -> openSettings()));
         }
     }
 
     /** 候选条上面那行拼音 */
+    private int lastFieldId = -1;
+    private String lastPkg = null;
+
+    /** 正在打的那段在 app 里显示的样子（已选的字 + 拼音字母） */
+    private String composingDisplay() {
+        return pickedWords() + (hasDigit(comp) ? pinyinOnly().replace("'", "") : comp.toString().replace("'", ""));
+    }
+
+    /** app 重启输入后，看光标前面是不是我们那段，是的话重新接上 */
+    private boolean reattachComposing(EditorInfo info) {
+        InputConnection ic = getCurrentInputConnection();
+        if (ic == null) return false;
+        String disp = composingDisplay();
+        if (disp.isEmpty()) return false;
+        CharSequence before = ic.getTextBeforeCursor(disp.length(), 0);
+        int cur = info.initialSelStart;
+        if (before == null || !before.toString().equals(disp) || cur < disp.length() || info.initialSelEnd != cur) return false;
+        ic.setComposingRegion(cur - disp.length(), cur);
+        return true;
+    }
+
     private String pickedWords() {
         StringBuilder b = new StringBuilder();
         for (PinyinEngine.Cand c : picks) b.append(c.word);
@@ -521,15 +566,13 @@ public class FeitieIME extends InputMethodService {
             renderAll();
             if (panel == P_TRANS && !trSrc.trim().isEmpty()) translate();
         }, null));
-        stripBox.addView(toolBtn("📝", panel == P_PHRASE, false, v -> { panel = panel == P_PHRASE ? P_KEYS : P_PHRASE; renderAll(); }, null));
         stripBox.addView(toolBtn("😊", panel == P_EMOJI, false, v -> { panel = panel == P_EMOJI ? P_KEYS : P_EMOJI; renderAll(); }, null));
         stripBox.addView(toolBtn("GIF", panel == P_GIF, false, v -> {
             panel = panel == P_GIF ? P_KEYS : P_GIF;
             renderAll();
             if (panel == P_GIF && gifs.isEmpty() && gifMsg == null) loadGifs(null);
         }, null));
-        stripBox.addView(toolBtn("🌐", false, false, v -> switchToNextInputMethod(false), v -> { pickInputMethod(); return true; }));
-        stripBox.addView(toolBtn("⚙", false, false, v -> openSettings(), null));
+        stripBox.addView(toolBtn("📝", panel == P_PHRASE, false, v -> { panel = panel == P_PHRASE ? P_KEYS : P_PHRASE; renderAll(); }, null));
     }
 
     private TextView toolBtn(String label, boolean on, boolean hot, View.OnClickListener l, View.OnLongClickListener ll) {
@@ -656,9 +699,8 @@ public class FeitieIME extends InputMethodService {
         KeyView mode = key(layer == 0 ? "?123" : "ABC", 1.4f, true);
         mode.setOnClickListener(v -> { tap(); layer = layer == 0 ? 1 : 0; renderPanel(); });
         r4.addView(mode);
-        r4.addView(emojiKey(1.1f));
         r4.addView(charKey(",", 1f));
-        r4.addView(spaceKey(zh ? "拼音" : "English", 3.4f));
+        r4.addView(spaceKey(zh ? "拼音" : "English", 4.5f));
         r4.addView(charKey(".", 1f));
         r4.addView(langKey(1.1f));
         r4.addView(enterKey(1.5f));
@@ -866,7 +908,9 @@ public class FeitieIME extends InputMethodService {
         KeyView clr = key("重输", 1f, true);
         clr.setOnClickListener(v -> { tap(); clearAll(); });
         right.addView(wrapRow(clr));
-        right.addView(wrapRow(enterKey(1f)));
+        KeyView full = key("全键", 1f, true);
+        full.setOnClickListener(v -> { tap(); toggleLayout(); });
+        right.addView(wrapRow(full));
         top.addView(right, new LinearLayout.LayoutParams(0, dp(3 * rh), 1.15f));
         panelBox.addView(top, new LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, dp(3 * rh)));
 
@@ -874,12 +918,9 @@ public class FeitieIME extends InputMethodService {
         KeyView mode = key("?123", 1.3f, true);
         mode.setOnClickListener(v -> { tap(); if (comp.length() > 0) commitRaw(); layer = 1; renderAll(); });
         r4.addView(mode);
-        r4.addView(emojiKey(1f));
-        r4.addView(spaceKey("空格", 3f));
+        r4.addView(spaceKey("空格", 4f));
         r4.addView(langKey(1.1f));
-        KeyView full = key("全键", 1.1f, true);
-        full.setOnClickListener(v -> { tap(); toggleLayout(); });
-        r4.addView(full);
+        r4.addView(enterKey(1.4f));
         panelBox.addView(r4);
     }
 
@@ -1068,7 +1109,7 @@ public class FeitieIME extends InputMethodService {
             if (!ph.isEmpty()) { ph.addAll(cands); cands = ph; }
             if (!searchMode) {
                 InputConnection ic = getCurrentInputConnection();
-                if (ic != null) ic.setComposingText(pickedWords() + (hasDigit(comp) ? pinyinOnly().replace("'", "") : comp.toString().replace("'", "")), 1);
+                if (ic != null) ic.setComposingText(composingDisplay(), 1);
             }
         }
         renderHead();
