@@ -195,7 +195,7 @@ public class SettingsActivity extends Activity {
 
         // ⑧ 翻译
         box.addView(header("⑧ 翻译"));
-        box.addView(text("键盘上的「译」用 MyMemory 免费翻译，不用注册。不填 email 一天 5,000 字；填了你的 email 一天 50,000 字（不会寄东西给你）。", 14));
+        box.addView(text("键盘上的「译」用 MyMemory 免费翻译，不用注册，有 18 种语言（最近用过的排前面）。不填 email 一天 5,000 字；填了你的 email 一天 50,000 字（不会寄东西给你）。", 14));
         final EditText te = new EditText(this);
         te.setSingleLine(true);
         te.setHint("你的 email（可以不填）");
@@ -214,7 +214,7 @@ public class SettingsActivity extends Activity {
                 + "• 拼音选了几个词之后按删除 = 取消最后一个选词；9 键「重输」= 全部不要。\n"
                 + "• 打一长串拼音，第一个候选就是整句。\n"
                 + "• 中英混输：中文模式直接打英文单词（meeting、okay、deadline…），英文会出现在候选里。没有的词按 ⏎ 打出来一次，以后就会记得。\n"
-                + "• 📝 = 快捷短语列表。「译」= 把输入框（或选起来的字）翻成英文 / 中文 / 马来文，可以直接替换。\n"
+                + "• 📝 = 快捷短语列表。「译」= 把输入框（或选起来的字）翻成英文、马来文、日文、韩文、泰文等 18 种语言，可以直接替换。\n"
                 + "• 打字时候选里会跳 emoji（例如 haha → 😂），点了就换成 emoji。\n"
                 + "• 不在打字时，键盘上面那条 = 云剪贴板，点一下打进去；长按 = 放进手机剪贴板。\n"
                 + "• 🖼 图片：点一下 = 贴进 app（不收的话放进剪贴板）；长按 = 存相册 Pictures/飞贴。\n"

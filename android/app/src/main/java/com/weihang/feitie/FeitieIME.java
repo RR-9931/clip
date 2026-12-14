@@ -1304,7 +1304,20 @@ public class FeitieIME extends InputMethodService {
     // 翻译（MyMemory 免费接口，不用 key）
     // =================================================================
 
-    private static final String[][] TR_LANGS = {{"en", "英文"}, {"zh-CN", "中文"}, {"ms", "马来文"}};
+    private static final String[][] TR_LANGS = {
+            {"en", "英文"}, {"zh-CN", "中文"}, {"ms", "马来文"}, {"zh-TW", "繁体"},
+            {"ja", "日文"}, {"ko", "韩文"}, {"th", "泰文"}, {"id", "印尼文"}, {"vi", "越南文"},
+            {"ta", "淡米尔文"}, {"hi", "印地文"}, {"ar", "阿拉伯文"},
+            {"fr", "法文"}, {"de", "德文"}, {"es", "西班牙文"}, {"it", "意大利文"}, {"pt", "葡萄牙文"}, {"ru", "俄文"}};
+
+    /** 最近用过的目标语言排前面 */
+    private List<String[]> trOrder() {
+        List<String[]> out = new ArrayList<>();
+        for (String code : sp.getString("trRecent", "").split(","))
+            for (String[] l : TR_LANGS) if (l[0].equals(code) && !out.contains(l)) out.add(l);
+        for (String[] l : TR_LANGS) if (!out.contains(l)) out.add(l);
+        return out;
+    }
 
     /** 选了字就翻选的；没选就翻整个输入框 */
     private String currentText() {
@@ -1324,9 +1337,11 @@ public class FeitieIME extends InputMethodService {
         hs.setHorizontalScrollBarEnabled(false);
         LinearLayout tabs = hbox();
         hs.addView(tabs);
-        for (final String[] l : TR_LANGS) {
+        for (final String[] l : trOrder()) {
             tabs.addView(tab("→ " + l[1], l[0].equals(to), v -> {
-                sp.edit().putString("trTo", l[0]).apply();
+                String rec = sp.getString("trRecent", "");
+                rec = l[0] + "," + rec.replace(l[0] + ",", "");
+                sp.edit().putString("trTo", l[0]).putString("trRecent", rec).apply();
                 renderPanel();
                 translate();
             }));
@@ -1386,6 +1401,24 @@ public class FeitieIME extends InputMethodService {
     private static String detectLang(String s) {
         int han = 0;
         for (int i = 0; i < s.length(); i++) { char c = s.charAt(i); if (c >= 0x4e00 && c <= 0x9fff) han++; }
+        int kana = 0, hangul = 0, thai = 0, arab = 0, tamil = 0, deva = 0, cyr = 0;
+        for (int i = 0; i < s.length(); i++) {
+            char c = s.charAt(i);
+            if (c >= 0x3040 && c <= 0x30ff) kana++;
+            else if (c >= 0xac00 && c <= 0xd7af) hangul++;
+            else if (c >= 0x0e00 && c <= 0x0e7f) thai++;
+            else if (c >= 0x0600 && c <= 0x06ff) arab++;
+            else if (c >= 0x0b80 && c <= 0x0bff) tamil++;
+            else if (c >= 0x0900 && c <= 0x097f) deva++;
+            else if (c >= 0x0400 && c <= 0x04ff) cyr++;
+        }
+        if (kana > 0) return "ja";
+        if (hangul > 0) return "ko";
+        if (thai > 0) return "th";
+        if (arab > 0) return "ar";
+        if (tamil > 0) return "ta";
+        if (deva > 0) return "hi";
+        if (cyr > 0) return "ru";
         if (han > 0 && han * 4 >= s.replaceAll("\\s", "").length()) return "zh-CN";
         String l = " " + s.toLowerCase().replaceAll("[^a-z]+", " ") + " ";
         int ms = 0;
@@ -1399,7 +1432,7 @@ public class FeitieIME extends InputMethodService {
         final String to = sp.getString("trTo", "en");
         if (text.isEmpty()) return;
         final String from = detectLang(text);
-        if (from.equals(to)) {
+        if (from.equals(to) || (from.equals("zh-CN") && to.equals("zh-CN"))) {
             trOut = "";
             trMsg = "原文已经是这个语言了，换一个目标语言";
             renderPanel();
@@ -1420,7 +1453,7 @@ public class FeitieIME extends InputMethodService {
                     int st = j.optInt("responseStatus", 200);
                     String t = j.getJSONObject("responseData").optString("translatedText", "");
                     if (st != 200) throw new Exception(j.optString("responseDetails", "翻译服务回 " + st));
-                    if (b.length() > 0 && !to.startsWith("zh")) b.append(' ');
+                    if (b.length() > 0 && !(to.startsWith("zh") || to.equals("ja") || to.equals("ko") || to.equals("th"))) b.append(' ');
                     b.append(t);
                 }
                 out = b.toString();
