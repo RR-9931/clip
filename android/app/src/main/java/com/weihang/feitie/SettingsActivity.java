@@ -44,10 +44,10 @@ public class SettingsActivity extends Activity {
         sv.addView(box);
         setContentView(sv);
 
-        TextView title = text("飞贴", 28);
+        TextView title = text("飞键", 28);
         title.setPadding(0, 0, 0, dp(4));
         box.addView(title);
-        box.addView(text("这边 copy，那边 paste。", 15));
+        box.addView(text("拼音输入法 + 飞贴云剪贴板：这边 copy，那边 paste。", 15));
         state = text("", 14);
         state.setPadding(0, dp(8), 0, 0);
         box.addView(state);
@@ -78,9 +78,9 @@ public class SettingsActivity extends Activity {
         box.addView(header("② 启用键盘"));
         kbState = text("", 14);
         box.addView(kbState);
-        box.addView(button("打开键盘设定（把「飞贴键盘」打开）", v ->
+        box.addView(button("打开键盘设定（把「飞键输入法」打开）", v ->
                 startActivity(new Intent(Settings.ACTION_INPUT_METHOD_SETTINGS))));
-        box.addView(button("切换成飞贴键盘", v -> {
+        box.addView(button("切换成飞键", v -> {
             InputMethodManager imm = (InputMethodManager) getSystemService(Context.INPUT_METHOD_SERVICE);
             if (imm != null) imm.showInputMethodPicker();
         }));
@@ -163,6 +163,16 @@ public class SettingsActivity extends Activity {
         r2.addView(button("保存 key", v -> { cloud.setGiphyKey(gk.getText().toString()); say("✓ GIPHY key 存好了"); }));
         box.addView(r2);
 
+        // ⑧ 翻译
+        box.addView(header("⑧ 翻译"));
+        box.addView(text("键盘上的「译」用 MyMemory 免费翻译，不用注册。不填 email 一天 5,000 字；填了你的 email 一天 50,000 字（不会寄东西给你）。", 14));
+        final EditText te = new EditText(this);
+        te.setSingleLine(true);
+        te.setHint("你的 email（可以不填）");
+        te.setText(sp.getString("trEmail", ""));
+        box.addView(te);
+        box.addView(button("保存 email", v -> { sp.edit().putString("trEmail", te.getText().toString().trim()).apply(); say("✓ 存好了"); }));
+
         box.addView(header("怎么用"));
         box.addView(text(
                 "• 打中文：直接打拼音。全拼 nihao、简拼 nh、混着打 zhongg 都可以；空白键 = 第一个，⏎ = 直接打字母，▾ 看更多。\n"
@@ -170,11 +180,12 @@ public class SettingsActivity extends Activity {
                 + "• 「中/英」键切换中英文。中文模式的标点是全角（，。？！）。\n"
                 + "• 😊 = emoji（🕘 是你最常用的），里面再按 GIF。\n"
                 + "• 每个键往下滑 = 键角落那个数字 / 标点。空白键左右滑 = 移光标。\n"
-                + "• 📝 = 快捷短语列表。\n"
+                + "• 📝 = 快捷短语列表。「译」= 把输入框（或选起来的字）翻成英文 / 中文 / 马来文，可以直接替换。\n"
+                + "• 打字时候选里会跳 emoji（例如 haha → 😂），点了就换成 emoji。\n"
                 + "• 不在打字时，键盘上面那条 = 云剪贴板，点一下打进去；长按 = 放进手机剪贴板。\n"
                 + "• 🖼 图片：点一下 = 贴进 app（不收的话放进剪贴板）；长按 = 存相册 Pictures/飞贴。\n"
-                + "• 发图片去电脑：飞贴键盘开着时 copy 图片会自动飞；或者在相册按分享 → 飞贴。\n"
-                + "• 飞贴键盘开着的时候，手机 copy 的会自动飞去电脑 / iPad；别台设备 copy 的也会自动进手机剪贴板。\n"
+                + "• 发图片去电脑：飞键开着时 copy 图片会自动飞；或者在相册按分享 → 飞贴。\n"
+                + "• 飞键开着的时候，手机 copy 的会自动飞去电脑 / iPad；别台设备 copy 的也会自动进手机剪贴板。\n"
                 + "• 不想切键盘：选字之后菜单里有「飞贴」；分享也有「飞贴」。\n"
                 + "• 下拉快捷开关 → 编辑 → 把「飞贴·发送」「飞贴·接收」拉进去：一按就把剪贴板发出去 / 把最新的收进来。",
                 14));
@@ -197,7 +208,7 @@ public class SettingsActivity extends Activity {
         }
         String cur = Settings.Secure.getString(getContentResolver(), Settings.Secure.DEFAULT_INPUT_METHOD);
         boolean current = cur != null && cur.startsWith(getPackageName() + "/");
-        kbState.setText(current ? "✓ 现在用的就是飞贴键盘"
+        kbState.setText(current ? "✓ 现在用的就是飞键"
                 : enabled ? "✓ 已启用，但现在不是用它（按下面「切换」）"
                 : "✗ 还没启用");
     }

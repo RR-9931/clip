@@ -5,5 +5,5 @@
     <subtype
         android:imeSubtypeLocale="en_US"
         android:imeSubtypeMode="keyboard"
-        android:label="飞贴" />
+        android:label="飞键" />
 </input-method>

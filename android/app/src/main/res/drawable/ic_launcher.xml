@@ -2,8 +2,13 @@
 <vector xmlns:android="http://schemas.android.com/apk/res/android"
     android:width="48dp" android:height="48dp"
     android:viewportWidth="512" android:viewportHeight="512">
+    <!-- 飞键：蓝底 + 键盘 + 小纸飞机 -->
     <path android:fillColor="#2F7DE1"
         android:pathData="M112,0h288a112,112 0 0 1 112,112v288a112,112 0 0 1 -112,112h-288a112,112 0 0 1 -112,-112v-288a112,112 0 0 1 112,-112z" />
     <path android:fillColor="#FFFFFF"
-        android:pathData="M118,262 L404,140 L330,404 L250,316 L360,186 L214,292 Z" />
+        android:pathData="M96,220h320a24,24 0 0 1 24,24v152a24,24 0 0 1 -24,24h-320a24,24 0 0 1 -24,-24v-152a24,24 0 0 1 24,-24z" />
+    <path android:fillColor="#2F7DE1"
+        android:pathData="M116,252h44v36h-44z M180,252h44v36h-44z M244,252h44v36h-44z M308,252h44v36h-44z M372,252h24v36h-24z M116,308h44v36h-44z M180,308h44v36h-44z M244,308h44v36h-44z M308,308h88v36h-88z M156,364h200v32h-200z" />
+    <path android:fillColor="#FFFFFF"
+        android:pathData="M300,180 L436,92 L402,212 L366,178 L414,120 L344,168 Z" />
 </vector>

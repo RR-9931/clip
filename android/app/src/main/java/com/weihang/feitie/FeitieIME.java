@@ -75,7 +75,8 @@ public class FeitieIME extends InputMethodService {
     private static final long POLL_MS = 2500;
     private static final long SYNC_EVERY = 30 * 60 * 1000L;
     private static final int SHOW_N = 15;
-    private static final int P_KEYS = 0, P_EMOJI = 1, P_GIF = 2, P_MORE = 3, P_PHRASE = 4;
+    private static final int P_KEYS = 0, P_EMOJI = 1, P_GIF = 2, P_MORE = 3, P_PHRASE = 4, P_TRANS = 5;
+    private static final String EMO = "\u0001";   // 候选里的 emoji 记号
 
     private Cloud cloud;
     private SharedPreferences sp;
@@ -122,6 +123,11 @@ public class FeitieIME extends InputMethodService {
     private List<String[]> emojiCats;
     private int emojiCat = 0;
     private LinkedHashMap<String, Integer> emojiCount;
+    private static HashMap<String, String[]> EMOJI_ZH;   // 中文词 → emoji（打字联想）
+
+    // 翻译
+    private String trSrc = "", trOut = "", trMsg = "";
+    private boolean trBusy = false;
 
     // GIF
     private static final class Gif { String id, preview, full, page; }
@@ -199,6 +205,7 @@ public class FeitieIME extends InputMethodService {
         if (cm != null) cm.addPrimaryClipChangedListener(clipListener);
         readSettings();
         new Thread(() -> {
+            loadEmojiZh();
             Dict.get(this);
             main.post(() -> { if (comp.length() > 0) updateComp(); });
             maybeSync();
@@ -212,6 +219,19 @@ public class FeitieIME extends InputMethodService {
         exec.shutdown();
         bg.shutdownNow();
         super.onDestroy();
+    }
+
+    private void loadEmojiZh() {
+        synchronized (FeitieIME.class) { if (EMOJI_ZH != null) return; }
+        HashMap<String, String[]> m = new HashMap<>();
+        try (BufferedReader br = new BufferedReader(new InputStreamReader(getAssets().open("emoji_zh.txt"), StandardCharsets.UTF_8))) {
+            String line;
+            while ((line = br.readLine()) != null) {
+                int t = line.indexOf('\t');
+                if (t > 0) m.put(line.substring(0, t), line.substring(t + 1).split(" "));
+            }
+        } catch (Exception ignored) { }
+        synchronized (FeitieIME.class) { EMOJI_ZH = m; }
     }
 
     private void readSettings() {
@@ -337,6 +357,11 @@ public class FeitieIME extends InputMethodService {
             left.setEllipsize(TextUtils.TruncateAt.END);
             left.setTextColor(statusBad ? cBad : cText2);
             left.setText(statusText);
+            headBox.addView(smallBtn("译", v -> {
+                if (panel == P_TRANS) { panel = P_KEYS; } else { panel = P_TRANS; trSrc = currentText(); trOut = ""; trMsg = ""; }
+                renderAll();
+                if (panel == P_TRANS && !trSrc.trim().isEmpty()) translate();
+            }));
             headBox.addView(smallBtn("📝", v -> { panel = panel == P_PHRASE ? P_KEYS : P_PHRASE; renderAll(); }));
             headBox.addView(smallBtn("🌐", v -> switchToNextInputMethod(false), v -> { pickInputMethod(); return true; }));
             headBox.addView(smallBtn("⟳", v -> pull(true)));
@@ -438,6 +463,7 @@ public class FeitieIME extends InputMethodService {
     }
 
     private static String candLabel(PinyinEngine.Cand c) {
+        if (EMO.equals(c.py)) return c.word;
         if (!c.py.isEmpty()) return c.word;
         String one = c.word.replaceAll("\\s+", " ").trim();   // 快捷短语
         return "📝 " + (one.length() > 14 ? one.substring(0, 14) + "…" : one);
@@ -451,6 +477,7 @@ public class FeitieIME extends InputMethodService {
             case P_GIF: buildGif(); break;
             case P_MORE: buildMore(); break;
             case P_PHRASE: buildPhrases(); break;
+            case P_TRANS: buildTrans(); break;
             default:
                 if (useT9()) buildT9();
                 else buildKeys();
@@ -688,7 +715,7 @@ public class FeitieIME extends InputMethodService {
         } else {
             for (final String p : T9_PUNCT) col.addView(colItem(p, false, v -> { tap(); onSymbolLiteral(p); }));
         }
-        LinearLayout.LayoutParams lpL = new LinearLayout.LayoutParams(0, 3 * rh - dp(8), 1.15f);
+        LinearLayout.LayoutParams lpL = new LinearLayout.LayoutParams(0, dp(3 * rh) - dp(8), 1.15f);
         lpL.setMargins(dp(3), dp(4), dp(3), dp(4));
         top.addView(sv, lpL);
 
@@ -707,7 +734,7 @@ public class FeitieIME extends InputMethodService {
             }
             mid.addView(rr);
         }
-        top.addView(mid, new LinearLayout.LayoutParams(0, 3 * rh, 3.3f));
+        top.addView(mid, new LinearLayout.LayoutParams(0, dp(3 * rh), 3.3f));
 
         // 右：删除、重输、回车
         LinearLayout right = new LinearLayout(this);
@@ -717,8 +744,8 @@ public class FeitieIME extends InputMethodService {
         clr.setOnClickListener(v -> { tap(); comp.setLength(0); picks.clear(); updateComp(); });
         right.addView(wrapRow(clr));
         right.addView(wrapRow(enterKey(1f)));
-        top.addView(right, new LinearLayout.LayoutParams(0, 3 * rh, 1.15f));
-        panelBox.addView(top, new LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, 3 * rh));
+        top.addView(right, new LinearLayout.LayoutParams(0, dp(3 * rh), 1.15f));
+        panelBox.addView(top, new LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, dp(3 * rh)));
 
         LinearLayout r4 = row();
         KeyView mode = key("?123", 1.3f, true);
@@ -886,6 +913,7 @@ public class FeitieIME extends InputMethodService {
             if (panel == P_MORE) panel = P_KEYS;
         } else {
             cands = e != null ? e.query(comp.toString(), 80) : new ArrayList<>();
+            addEmojiCands();
             List<PinyinEngine.Cand> ph = phraseCands();
             if (!ph.isEmpty()) { ph.addAll(cands); cands = ph; }
             if (!searchMode) {
@@ -896,6 +924,25 @@ public class FeitieIME extends InputMethodService {
         renderHead();
         renderStrip();
         if (panel == P_MORE || comp.length() == 0 || useT9()) renderPanel();
+    }
+
+    /** 前几个候选有对应的 emoji → 插在第二个位置 */
+    private void addEmojiCands() {
+        HashMap<String, String[]> m = EMOJI_ZH;
+        if (m == null || cands.isEmpty()) return;
+        List<String> es = new ArrayList<>();
+        for (int i = 0; i < Math.min(3, cands.size()) && es.size() < 3; i++) {
+            PinyinEngine.Cand c = cands.get(i);
+            if (c.py.isEmpty() || c.consumed < comp.length()) continue;
+            String[] e = m.get(c.word);
+            if (e != null) for (String x : e) if (!es.contains(x) && es.size() < 3) es.add(x);
+        }
+        if (es.isEmpty()) return;
+        List<PinyinEngine.Cand> out = new ArrayList<>(cands.size() + es.size());
+        out.add(cands.get(0));
+        for (String x : es) out.add(new PinyinEngine.Cand(x, EMO, comp.length(), true, 0));
+        out.addAll(cands.subList(1, cands.size()));
+        cands = out;
     }
 
     /** 打的刚好是快捷短语的代码（9 键也认得数字） */
@@ -930,7 +977,8 @@ public class FeitieIME extends InputMethodService {
         else if (ic != null) ic.commitText(c.word, 1);
 
         PinyinEngine e = Dict.peek();
-        if (c.py.isEmpty()) {           // 快捷短语
+        if (c.py.isEmpty() || EMO.equals(c.py)) {   // 快捷短语 / emoji
+            if (EMO.equals(c.py)) { loadEmoji(); usedEmoji(c.word); }
             comp.setLength(0);
             picks.clear();
         } else {
@@ -1027,6 +1075,162 @@ public class FeitieIME extends InputMethodService {
         }
         panelBox.addView(bottomRow(null));
     }
+
+    // =================================================================
+    // 翻译（MyMemory 免费接口，不用 key）
+    // =================================================================
+
+    private static final String[][] TR_LANGS = {{"en", "英文"}, {"zh-CN", "中文"}, {"ms", "马来文"}};
+
+    /** 选了字就翻选的；没选就翻整个输入框 */
+    private String currentText() {
+        InputConnection ic = getCurrentInputConnection();
+        if (ic == null) return "";
+        CharSequence sel = ic.getSelectedText(0);
+        if (sel != null && sel.length() > 0) return sel.toString();
+        android.view.inputmethod.ExtractedText et = ic.getExtractedText(new android.view.inputmethod.ExtractedTextRequest(), 0);
+        if (et != null && et.text != null) return et.text.toString();
+        CharSequence b = ic.getTextBeforeCursor(3000, 0), a = ic.getTextAfterCursor(3000, 0);
+        return (b == null ? "" : b.toString()) + (a == null ? "" : a.toString());
+    }
+
+    private void buildTrans() {
+        final String to = sp.getString("trTo", "en");
+        HorizontalScrollView hs = new HorizontalScrollView(this);
+        hs.setHorizontalScrollBarEnabled(false);
+        LinearLayout tabs = hbox();
+        hs.addView(tabs);
+        for (final String[] l : TR_LANGS) {
+            tabs.addView(tab("→ " + l[1], l[0].equals(to), v -> {
+                sp.edit().putString("trTo", l[0]).apply();
+                renderPanel();
+                translate();
+            }));
+        }
+        tabs.addView(tab("⟳ 重新读输入框", false, v -> { trSrc = currentText(); trOut = ""; renderPanel(); translate(); }));
+        panelBox.addView(hs, new LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, dp(38)));
+
+        ScrollView sv = new ScrollView(this);
+        LinearLayout col = new LinearLayout(this);
+        col.setOrientation(LinearLayout.VERTICAL);
+        col.setPadding(dp(10), dp(4), dp(10), dp(4));
+        sv.addView(col);
+        TextView src = new TextView(this);
+        src.setText(trSrc.trim().isEmpty() ? "输入框是空的。先打字（或选一段字），再按「⟳ 重新读输入框」。" : "原文：" + trSrc);
+        src.setTextColor(cText2);
+        src.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13);
+        src.setMaxLines(3);
+        src.setEllipsize(TextUtils.TruncateAt.END);
+        col.addView(src);
+        TextView res = new TextView(this);
+        res.setText(trBusy ? "翻译中…" : !trMsg.isEmpty() ? trMsg : trOut);
+        res.setTextColor(trMsg.startsWith("✗") ? cBad : cText);
+        res.setTextSize(TypedValue.COMPLEX_UNIT_SP, 17 * fontPct / 100f);
+        res.setPadding(0, dp(6), 0, 0);
+        res.setTextIsSelectable(false);
+        col.addView(res);
+        panelBox.addView(sv, new LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f));
+
+        LinearLayout r = row();
+        KeyView abc = key("ABC", 1.2f, true);
+        abc.setOnClickListener(v -> { tap(); panel = P_KEYS; renderAll(); });
+        r.addView(abc);
+        KeyView rep = key("替换原文", 2f, false);
+        rep.setOnClickListener(v -> { tap(); applyTranslation(true); });
+        r.addView(rep);
+        KeyView ins = key("插在光标", 2f, false);
+        ins.setOnClickListener(v -> { tap(); applyTranslation(false); });
+        r.addView(ins);
+        panelBox.addView(r);
+    }
+
+    private void applyTranslation(boolean replace) {
+        if (trOut.isEmpty()) return;
+        InputConnection ic = getCurrentInputConnection();
+        if (ic == null) return;
+        ic.beginBatchEdit();
+        if (replace) {
+            CharSequence sel = ic.getSelectedText(0);
+            if (sel == null || sel.length() == 0) ic.performContextMenuAction(android.R.id.selectAll);
+        }
+        ic.commitText(trOut, 1);
+        ic.endBatchEdit();
+        panel = P_KEYS;
+        renderAll();
+    }
+
+    private static String detectLang(String s) {
+        int han = 0;
+        for (int i = 0; i < s.length(); i++) { char c = s.charAt(i); if (c >= 0x4e00 && c <= 0x9fff) han++; }
+        if (han > 0 && han * 4 >= s.replaceAll("\\s", "").length()) return "zh-CN";
+        String l = " " + s.toLowerCase().replaceAll("[^a-z]+", " ") + " ";
+        int ms = 0;
+        for (String w : new String[]{"yang", "dan", "saya", "tidak", "tak", "ini", "itu", "untuk", "dengan", "awak", "kita", "boleh", "nak", "sudah", "akan", "ada", "kami", "mereka", "terima", "kasih", "sila", "jumpa", "makan"})
+            if (l.contains(" " + w + " ")) ms++;
+        return ms >= 1 ? "ms" : "en";
+    }
+
+    private void translate() {
+        final String text = trSrc.trim();
+        final String to = sp.getString("trTo", "en");
+        if (text.isEmpty()) return;
+        final String from = detectLang(text);
+        if (from.equals(to)) {
+            trOut = "";
+            trMsg = "原文已经是这个语言了，换一个目标语言";
+            renderPanel();
+            return;
+        }
+        trBusy = true;
+        trMsg = "";
+        renderPanel();
+        bg.execute(() -> {
+            String out = null, err = null;
+            try {
+                StringBuilder b = new StringBuilder();
+                for (String chunk : chunks(text)) {
+                    String url = "https://api.mymemory.translated.net/get?q=" + URLEncoder.encode(chunk, "UTF-8")
+                            + "&langpair=" + from + "|" + to
+                            + (sp.getString("trEmail", "").contains("@") ? "&de=" + URLEncoder.encode(sp.getString("trEmail", ""), "UTF-8") : "");
+                    JSONObject j = new JSONObject(new String(Cloud.getBytes(url), StandardCharsets.UTF_8));
+                    int st = j.optInt("responseStatus", 200);
+                    String t = j.getJSONObject("responseData").optString("translatedText", "");
+                    if (st != 200) throw new Exception(j.optString("responseDetails", "翻译服务回 " + st));
+                    if (b.length() > 0 && !to.startsWith("zh")) b.append(' ');
+                    b.append(t);
+                }
+                out = b.toString();
+            } catch (Exception e) {
+                err = "✗ 翻译失败：" + e.getMessage();
+            }
+            final String o = out, er = err;
+            main.post(() -> {
+                trBusy = false;
+                trOut = o == null ? "" : o;
+                trMsg = er == null ? "" : er;
+                if (panel == P_TRANS) renderPanel();
+            });
+        });
+    }
+
+    /** MyMemory 一次最多 500 bytes → 按句子切 */
+    private static List<String> chunks(String s) {
+        List<String> out = new ArrayList<>();
+        StringBuilder cur = new StringBuilder();
+        for (String part : s.split("(?<=[。！？.!?\\n])")) {
+            if (utf8(cur.toString() + part) > 450 && cur.length() > 0) { out.add(cur.toString()); cur.setLength(0); }
+            while (utf8(part) > 450) {   // 一句太长就硬切
+                int n = Math.min(part.length(), 140);
+                out.add(part.substring(0, n));
+                part = part.substring(n);
+            }
+            cur.append(part);
+        }
+        if (cur.toString().trim().length() > 0) out.add(cur.toString());
+        return out;
+    }
+
+    private static int utf8(String s) { return s.getBytes(StandardCharsets.UTF_8).length; }
 
     // =================================================================
     // Emoji
