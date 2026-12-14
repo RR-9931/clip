@@ -117,6 +117,16 @@ public class FeitieIME extends InputMethodService {
     private LinearLayout t9Col;
     private android.database.ContentObserver shotObserver;
     private List<PinyinEngine.Cand> cands = new ArrayList<>();
+    private String prettyPy = "";                       // 背景算好的拼音显示（ni'hao）
+    private List<String> t9Opts = new ArrayList<>();    // 9 键左栏的拼音选项
+    private int qToken = 0, appliedToken = 0;           // 背景查字：只用最新那次的结果
+    private final ExecutorService qExec = Executors.newSingleThreadExecutor();
+    // 候选条：格子重复用，不要每按一键全部重建
+    private boolean stripCandMode = false;
+    private HorizontalScrollView candScroll;
+    private LinearLayout candRow;
+    private TextView candMore;
+    private final List<TextView> candViews = new ArrayList<>();
 
     // GIF 搜索时打字进搜索框
     private boolean searchMode = false;
@@ -304,6 +314,7 @@ public class FeitieIME extends InputMethodService {
         main.removeCallbacksAndMessages(null);
         exec.shutdown();
         bg.shutdownNow();
+        qExec.shutdownNow();
         super.onDestroy();
     }
 
@@ -355,6 +366,8 @@ public class FeitieIME extends InputMethodService {
         headBox = hbox();
         root.addView(headBox, new LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, dp(28)));
         stripBox = hbox();
+        stripCandMode = false;
+        candViews.clear();
         root.addView(stripBox, new LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, dp(44)));
         panelBox = new LinearLayout(this);
         panelBox.setOrientation(LinearLayout.VERTICAL);
@@ -467,7 +480,7 @@ public class FeitieIME extends InputMethodService {
 
     /** 正在打的那段在 app 里显示的样子（已选的字 + 拼音字母） */
     private String composingDisplay() {
-        return pickedWords() + (hasDigit(comp) ? pinyinOnly().replace("'", "") : comp.toString().replace("'", ""));
+        return pickedWords() + (hasDigit(comp) ? t9Shown(false) : comp.toString().replace("'", ""));
     }
 
     /** app 重启输入后，看光标前面是不是我们那段，是的话重新接上 */
@@ -494,13 +507,38 @@ public class FeitieIME extends InputMethodService {
     }
 
     private String pinyinOnly() {
-        PinyinEngine e = Dict.peek();
-        if (e == null || !e.isLoaded()) return comp.toString();
-        if (hasDigit(comp)) {   // 9 键：显示第一个候选的拼音
-            if (!cands.isEmpty() && !cands.get(0).py.isEmpty() && cands.get(0).consumed >= comp.length())
-                return cands.get(0).py.replace(' ', '\'');
+        if (hasDigit(comp)) return t9Shown(true);
+        // 26 键：背景算好的 ni'hao；还没算好就先显示打的字母
+        if (!prettyPy.isEmpty() && prettyPy.replace("'", "").equals(comp.toString().replace("'", ""))) return prettyPy;
+        return comp.toString();
+    }
+
+    private static final String T9_FIRST = "  adgjmptw";   // 2→a 3→d … 9→w
+
+    /** 9 键：按了几个键就只显示几个字母（用最可能的拼音，还没算好就用每个键的第一个字母） */
+    private String t9Shown(boolean apostrophes) {
+        int typed = 0;
+        for (int i = 0; i < comp.length(); i++) if (comp.charAt(i) != '\'') typed++;
+        StringBuilder b = new StringBuilder();
+        int got = 0;
+        String src = prettyPy == null ? "" : prettyPy;
+        for (int i = 0; i < src.length() && got < typed; i++) {
+            char c = src.charAt(i);
+            if (c == '\'') { if (b.length() > 0 && apostrophes) b.append('\''); continue; }
+            b.append(c);
+            got++;
         }
-        return e.pretty(comp.toString());
+        // 还不够（刚按的键结果还没回来）→ 用那个键的第一个字母
+        int seen = 0;
+        for (int i = 0; i < comp.length() && got < typed; i++) {
+            char c = comp.charAt(i);
+            if (c == '\'') continue;
+            seen++;
+            if (seen <= got) continue;
+            b.append(c >= '2' && c <= '9' ? T9_FIRST.charAt(c - '0') : c);
+            got++;
+        }
+        return b.toString();
     }
 
     private static boolean hasDigit(CharSequence s) {
@@ -510,6 +548,8 @@ public class FeitieIME extends InputMethodService {
 
     private void renderStrip() {
         if (stripBox == null) return;
+        if (comp.length() > 0) { renderCands(); return; }
+        stripCandMode = false;
         stripBox.removeAllViews();
         HorizontalScrollView hs = new HorizontalScrollView(this);
         hs.setHorizontalScrollBarEnabled(false);
@@ -518,38 +558,6 @@ public class FeitieIME extends InputMethodService {
         hs.addView(row);
         stripBox.addView(hs, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.MATCH_PARENT, 1f));
 
-        if (comp.length() > 0) {
-            PinyinEngine e = Dict.peek();
-            if (e == null || !e.isLoaded()) {
-                row.addView(label("词库载入中…"));
-                return;
-            }
-            int n = Math.min(cands.size(), 30);
-            for (int i = 0; i < n; i++) {
-                final PinyinEngine.Cand c = cands.get(i);
-                TextView t = new TextView(this);
-                t.setText(candLabel(c));
-                t.setTextSize(TypedValue.COMPLEX_UNIT_SP, 19 * fontPct / 100f);
-                t.setTextColor(i == 0 ? cAcc : cText);
-                t.setGravity(Gravity.CENTER);
-                t.setPadding(dp(11), 0, dp(11), 0);
-                t.setBackground(ripple(0x00000000, dp(10)));
-                t.setOnClickListener(v -> { tap(); pick(c); });
-                row.addView(t, new LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.MATCH_PARENT));
-            }
-            if (cands.isEmpty()) row.addView(label("（没有候选，⏎ 直接打字母）"));
-            if (cands.size() > 5) {
-                TextView more = smallBtn(panel == P_MORE ? "▴" : "▾", v -> {
-                    panel = panel == P_MORE ? P_KEYS : P_MORE;
-                    renderStrip();
-                    renderPanel();
-                });
-                more.setTextSize(TypedValue.COMPLEX_UNIT_SP, 20);
-                more.setLayoutParams(new LinearLayout.LayoutParams(dp(44), LinearLayout.LayoutParams.MATCH_PARENT));
-                stripBox.addView(more);
-            }
-            return;
-        }
         if (searchMode) {
             row.addView(label("打字搜 GIF（中文英文都可以），按「搜」或 ⏎"));
             return;
@@ -633,6 +641,66 @@ public class FeitieIME extends InputMethodService {
         }
         panelBox.addView(sv, new LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f));
         panelBox.addView(bottomRow(label("点 = 贴上 · 长按 = 放进剪贴板 / 存相册")));
+    }
+
+    /** 打拼音时的候选条：格子只做一次，之后只换字 */
+    private void renderCands() {
+        if (!stripCandMode) {
+            stripBox.removeAllViews();
+            candViews.clear();
+            candScroll = new HorizontalScrollView(this);
+            candScroll.setHorizontalScrollBarEnabled(false);
+            candRow = hbox();
+            candRow.setPadding(dp(2), 0, dp(2), 0);
+            candScroll.addView(candRow);
+            stripBox.addView(candScroll, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.MATCH_PARENT, 1f));
+            candMore = smallBtn("▾", v -> {
+                panel = panel == P_MORE ? P_KEYS : P_MORE;
+                if (panel == P_MORE) ensureFresh();
+                renderCands();
+                renderPanel();
+            });
+            candMore.setTextSize(TypedValue.COMPLEX_UNIT_SP, 20);
+            candMore.setLayoutParams(new LinearLayout.LayoutParams(dp(44), LinearLayout.LayoutParams.MATCH_PARENT));
+            stripBox.addView(candMore);
+            stripCandMode = true;
+        }
+        PinyinEngine e = Dict.peek();
+        boolean loading = e == null || !e.isLoaded();
+        int n = loading ? 1 : Math.max(1, Math.min(cands.size(), 15));
+        while (candViews.size() < n) {
+            TextView t = new TextView(this);
+            t.setGravity(Gravity.CENTER);
+            t.setSingleLine(true);
+            t.setPadding(dp(11), 0, dp(11), 0);
+            t.setBackground(ripple(0x00000000, dp(10)));
+            t.setOnClickListener(v -> {
+                Object tag = v.getTag();
+                int i = tag instanceof Integer ? (Integer) tag : -1;
+                if (i >= 0 && i < cands.size()) { tap(); pick(cands.get(i)); }
+            });
+            candRow.addView(t, new LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.MATCH_PARENT));
+            candViews.add(t);
+        }
+        for (int i = 0; i < candViews.size(); i++) {
+            TextView t = candViews.get(i);
+            if (i >= n) { t.setVisibility(View.GONE); continue; }
+            t.setVisibility(View.VISIBLE);
+            if (loading || cands.isEmpty()) {
+                t.setText(loading ? "词库载入中…" : "（没有候选，⏎ 直接打字母）");
+                t.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13);
+                t.setTextColor(cText2);
+                t.setTag(-1);
+            } else {
+                t.setText(candLabel(cands.get(i)));
+                t.setTextSize(TypedValue.COMPLEX_UNIT_SP, 19 * fontPct / 100f);
+                t.setTextColor(i == 0 ? cAcc : cText);
+                t.setTag(i);
+            }
+        }
+        candMore.setVisibility(cands.size() > 5 ? View.VISIBLE : View.GONE);
+        candMore.setText(panel == P_MORE ? "▴" : "▾");
+        candScroll.scrollTo(0, 0);
     }
 
     private static String candLabel(PinyinEngine.Cand c) {
@@ -927,10 +995,7 @@ public class FeitieIME extends InputMethodService {
     private void fillT9Col() {
         if (t9Col == null) return;
         t9Col.removeAllViews();
-        int lock = lockedLen();
-        List<String> opts = new ArrayList<>();
-        PinyinEngine e = Dict.peek();
-        if (comp.length() > lock && e != null && e.isLoaded()) opts = e.firstOptions(comp.substring(lock));
+        List<String> opts = comp.length() > lockedLen() ? t9Opts : new ArrayList<>();
         if (!opts.isEmpty()) {
             for (final String o : opts) t9Col.addView(colItem(o, true, v -> { tap(); lockSyllable(o); }));
         } else {
@@ -1094,24 +1159,89 @@ public class FeitieIME extends InputMethodService {
     // =================================================================
 
     private void updateComp() {
-        PinyinEngine e = Dict.peek();
         if (comp.length() == 0) {
+            appliedToken = ++qToken;
             cands = new ArrayList<>();
+            prettyPy = "";
+            t9Opts = new ArrayList<>();
             if (!searchMode) {
                 InputConnection ic = getCurrentInputConnection();
-                if (ic != null) ic.finishComposingText();
+                // 先把画面上还在显示的拼音清掉再收尾（不然删到空时，那几个字母会留在框里）
+                if (ic != null) { ic.setComposingText("", 1); ic.finishComposingText(); }
             }
-        } else {
-            cands = e != null ? e.query(comp.toString(), 80) : new ArrayList<>();
-            cands = Mix.merge(cands, comp.toString(), Dict.peekEn());   // 中英混输
-            addEmojiCands();
-            List<PinyinEngine.Cand> ph = phraseCands();
-            if (!ph.isEmpty()) { ph.addAll(cands); cands = ph; }
-            if (!searchMode) {
-                InputConnection ic = getCurrentInputConnection();
-                if (ic != null) ic.setComposingText(composingDisplay(), 1);
+            afterCands();
+            return;
+        }
+        // ① 马上：app 里画底线的字、上面那行拼音（手指一按就有反应）
+        if (!searchMode) {
+            InputConnection ic = getCurrentInputConnection();
+            if (ic != null) ic.setComposingText(composingDisplay(), 1);
+        }
+        renderHead();
+        // ② 背景：查字（中文 + 英文 + emoji + 快捷短语），算好再换候选
+        final int token = ++qToken;
+        final String input = comp.toString();
+        qExec.execute(() -> {
+            final Object[] r = computeCands(input);
+            main.post(() -> {
+                if (token != qToken) return;        // 已经又按了别的键，这个结果不要了
+                applyCands(r);
+                appliedToken = token;
+            });
+        });
+    }
+
+    /** 按空白 / 标点 / ⏎ 之前：候选要是最新的 */
+    private void ensureFresh() {
+        if (appliedToken == qToken || comp.length() == 0) return;
+        applyCands(computeCands(comp.toString()));
+        appliedToken = qToken;
+    }
+
+    /** 在背景线程跑：{候选, 拼音显示, 9 键左栏选项} */
+    private Object[] computeCands(String input) {
+        PinyinEngine e = Dict.peek();
+        List<PinyinEngine.Cand> c = new ArrayList<>();
+        String py = input;
+        List<String> opts = new ArrayList<>();
+        if (e != null && e.isLoaded()) {
+            c = e.query(input, 80);
+            c = Mix.merge(c, input, Dict.peekEn());   // 中英混输（9 键也会找英文）
+            c = withEmoji(c, input.length());
+            boolean dig = hasDigit(input);
+            if (dig) {
+                PinyinEngine.Cand top = null;
+                for (PinyinEngine.Cand x : c) {
+                    if (x.py.isEmpty() || Mix.EN.equals(x.py) || EMO.equals(x.py)) continue;
+                    top = x;
+                    break;
+                }
+                py = top != null && top.consumed >= input.length() ? top.py.replace(' ', '\'') : e.pretty(input);
+                int lock = 0;
+                while (lock < input.length() && ((input.charAt(lock) >= 'a' && input.charAt(lock) <= 'z') || input.charAt(lock) == '\'')) lock++;
+                if (input.length() > lock) opts = e.firstOptions(input.substring(lock));
+            } else {
+                py = e.pretty(input);
             }
         }
+        List<PinyinEngine.Cand> ph = phraseCands(input);
+        if (!ph.isEmpty()) { ph.addAll(c); c = ph; }
+        return new Object[]{c, py, opts};
+    }
+
+    @SuppressWarnings("unchecked")
+    private void applyCands(Object[] r) {
+        cands = (List<PinyinEngine.Cand>) r[0];
+        prettyPy = (String) r[1];
+        t9Opts = (List<String>) r[2];
+        if (!searchMode && comp.length() > 0) {
+            InputConnection ic = getCurrentInputConnection();
+            if (ic != null) ic.setComposingText(composingDisplay(), 1);
+        }
+        afterCands();
+    }
+
+    private void afterCands() {
         renderHead();
         renderStrip();
         if (panel == P_MORE) {
@@ -1123,28 +1253,28 @@ public class FeitieIME extends InputMethodService {
     }
 
     /** 前几个候选有对应的 emoji → 插在第二个位置 */
-    private void addEmojiCands() {
+    private List<PinyinEngine.Cand> withEmoji(List<PinyinEngine.Cand> cs, int len) {
         HashMap<String, String[]> m = EMOJI_ZH;
-        if (m == null || cands.isEmpty()) return;
+        if (m == null || cs.isEmpty()) return cs;
         List<String> es = new ArrayList<>();
-        for (int i = 0; i < Math.min(3, cands.size()) && es.size() < 3; i++) {
-            PinyinEngine.Cand c = cands.get(i);
-            if (c.py.isEmpty() || Mix.EN.equals(c.py) || c.consumed < comp.length()) continue;
+        for (int i = 0; i < Math.min(3, cs.size()) && es.size() < 3; i++) {
+            PinyinEngine.Cand c = cs.get(i);
+            if (c.py.isEmpty() || Mix.EN.equals(c.py) || c.consumed < len) continue;
             String[] e = m.get(c.word);
             if (e != null) for (String x : e) if (!es.contains(x) && es.size() < 3) es.add(x);
         }
-        if (es.isEmpty()) return;
-        List<PinyinEngine.Cand> out = new ArrayList<>(cands.size() + es.size());
-        out.add(cands.get(0));
-        for (String x : es) out.add(new PinyinEngine.Cand(x, EMO, comp.length(), true, 0));
-        out.addAll(cands.subList(1, cands.size()));
-        cands = out;
+        if (es.isEmpty()) return cs;
+        List<PinyinEngine.Cand> out = new ArrayList<>(cs.size() + es.size());
+        out.add(cs.get(0));
+        for (String x : es) out.add(new PinyinEngine.Cand(x, EMO, len, true, 0));
+        out.addAll(cs.subList(1, cs.size()));
+        return out;
     }
 
     /** 打的刚好是快捷短语的代码（9 键也认得数字） */
-    private List<PinyinEngine.Cand> phraseCands() {
+    private List<PinyinEngine.Cand> phraseCands(String input) {
         List<PinyinEngine.Cand> out = new ArrayList<>();
-        String c = comp.toString().replace("'", "");
+        String c = input.replace("'", "");
         boolean digits = hasDigit(c);
         for (String[] p : Dict.phrases(sp)) {
             String code = p[0];
@@ -1156,12 +1286,13 @@ public class FeitieIME extends InputMethodService {
                     hit = (x >= '2' && x <= '9') ? PinyinEngine.digitOf(y) == x : x == y;
                 }
             }
-            if (hit) out.add(new PinyinEngine.Cand(p[1], "", comp.length(), true, 1e9));
+            if (hit) out.add(new PinyinEngine.Cand(p[1], "", input.length(), true, 1e9));
         }
         return out;
     }
 
     private void pickFirstOrRaw() {
+        ensureFresh();
         if (!cands.isEmpty()) pick(cands.get(0));
         else commitRaw();
     }
