@@ -446,6 +446,10 @@ public class SettingsActivity extends Activity {
         body.addView(section("26 键"));
         LinearLayout c2 = card();
         c2.addView(switchRow("数字行", "字母上面多一排 1–0", "numRow", false));
+        LinearLayout nh = vcol();
+        nh.setPadding(dp(18), 0, dp(18), dp(12));
+        nh.addView(slider("数字行高度（字母键的几成）", "numRowPct", 70, 40, 100, "%", null));
+        c2.addView(nh);
         body.addView(c2);
 
         body.addView(section("9 键左边那栏的标点"));
@@ -503,7 +507,8 @@ public class SettingsActivity extends Activity {
         LinearLayout c2 = card();
         pad(c2);
         c2.addView(slider("按键高度", "keyH", 48, 36, 64, "dp", null));
-        c2.addView(slider("字体大小", "fontPct", 100, 80, 140, "%", null));
+        c2.addView(slider("按键字体大小", "fontPct", 100, 80, 140, "%", null));
+        c2.addView(slider("候选字大小", "candSize", 17, 12, 26, "", null));
         c2.addView(slider("震动强度（0 = 关）", "vib", 30, 0, 100, "", null));
         c2.addView(button("试一下震动", false, v -> {
             Vibrator vb = (Vibrator) getSystemService(Context.VIBRATOR_SERVICE);
@@ -712,7 +717,9 @@ public class SettingsActivity extends Activity {
                 {"手势", "每个键往下滑 = 键角落那个数字 / 标点。空白键左右滑 = 移光标。长按「中」= 9 键 ⇄ 26 键。"},
                 {"导航条", "剪贴板 · 翻译 · 表情 · GIF · 快捷短语。别台设备 copy 了东西，会冒出一个提示泡 5 秒，点一下就贴上。"},
                 {"云剪贴板", "飞键开着时，手机 copy 的自动飞去电脑 / iPad；别台设备 copy 的自动进手机剪贴板。图片也可以：相册按分享 → 飞贴。"},
-                {"常用的越来越前", "选得越多的字、emoji、英文词越靠前；分开选的词会自己记住。"}};
+                {"更多标点", "?123 那页按「更多」：常用 / 中文 / 英文 / 数学 / 符号 / 单位，常用的会排最前面。长按「，」「。」跳出一排标点，手指滑过去放开就打出来。"},
+                {"计算器", "打一串算式（12*3+5、RM 1,200 × 15%、200+10%），导航条会冒出「= 答案」，点一下就补在后面，原本的算式留着。按 ✕ 就不理它。"},
+                {"常用的越来越前", "选得越多的字、emoji、英文词、标点越靠前；分开选的词会自己记住。"}};
         for (String[] t : tips) {
             LinearLayout c = card();
             pad(c);
