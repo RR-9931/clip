@@ -56,6 +56,13 @@
                 android:resource="@xml/method" />
         </service>
 
+        <!-- 借 GIF 给聊天 app -->
+        <provider
+            android:name=".GifProvider"
+            android:authorities="com.weihang.feitie.gif"
+            android:exported="false"
+            android:grantUriPermissions="true" />
+
         <!-- 下拉快捷开关 -->
         <service
             android:name=".SendTile"

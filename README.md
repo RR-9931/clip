@@ -16,3 +16,13 @@
 3. Supabase（书斋项目）→ SQL Editor → 贴 `setup.sql` → Run。
 4. repo → Actions → 等「打包 APK」变绿（约 3–5 分钟）。红色的话把错误贴给 Claude。
 5. 电脑开 https://rr-9931.github.io/clip/ → 「建立同步」→ 设定 → 复制配对码 / 下载 Windows 小程序 / 下载 APK。
+
+## 键盘功能
+- 中文拼音：全拼 / 简拼 / 混拼 / 长句；越常选越靠前，会自己造词（存在手机 app 里的 user.tsv）
+- Emoji：🕘 常用（按使用次数排）+ 9 个分类
+- GIF：GIPHY，要在 app 设定里填免费 API key
+- 中/英切换，中文模式全角标点
+
+## 词库来源
+`android/app/src/main/assets/dict.txt` 由 [雾凇拼音 rime-ice](https://github.com/iDvel/rime-ice) 的 8105 字表和 base 词库（词频 ≥ 1000）转换，授权 GPL-3.0。
+Emoji 列表来自 unicode-emoji-json（MIT）。

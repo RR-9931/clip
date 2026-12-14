@@ -84,12 +84,36 @@ public class SettingsActivity extends Activity {
         box.addView(header("③ 测试"));
         box.addView(button("测试连线", v -> test()));
 
+        // ④ GIF
+        box.addView(header("④ GIF（可以不弄）"));
+        box.addView(text("GIF 用 GIPHY，要一个免费的 API key：\n"
+                + "1. 电脑开 developers.giphy.com → 登入/注册\n"
+                + "2. Create an App → 选 API（不是 SDK）→ 随便取名\n"
+                + "3. 把那串 API Key 复制，贴在下面", 14));
+        final EditText gk = new EditText(this);
+        gk.setSingleLine(true);
+        gk.setHint("GIPHY API key");
+        gk.setText(cloud.giphyKey());
+        box.addView(gk);
+        LinearLayout r2 = hrow();
+        r2.addView(button("从剪贴板贴", v -> {
+            ClipboardManager cm = (ClipboardManager) getSystemService(Context.CLIPBOARD_SERVICE);
+            if (cm != null && cm.hasPrimaryClip() && cm.getPrimaryClip() != null && cm.getPrimaryClip().getItemCount() > 0) {
+                CharSequence t = cm.getPrimaryClip().getItemAt(0).coerceToText(this);
+                if (t != null) gk.setText(t.toString().trim());
+            }
+        }));
+        r2.addView(button("保存 key", v -> { cloud.setGiphyKey(gk.getText().toString()); say("✓ GIPHY key 存好了"); }));
+        box.addView(r2);
+
         box.addView(header("怎么用"));
         box.addView(text(
-                "• 键盘上面那条 = 云剪贴板，点一下直接打进去；长按 = 放进手机剪贴板。\n"
-                + "• 飞贴键盘开着的时候，你在手机 copy 的东西会自动飞去电脑 / iPad。\n"
-                + "• 别台设备 copy 的，也会自动放进手机剪贴板。\n"
-                + "• 打中文：按 🌐 切回你原本的键盘（长按 🌐 或空白键可以选）。\n"
+                "• 打中文：直接打拼音。全拼 nihao、简拼 nh、混着打 zhongg 都可以；空白键 = 第一个，⏎ = 直接打字母，▾ 看更多。\n"
+                + "• 越常选的字/词越靠前；分几次选出来的词（例如先选「飞」再选「贴」）会自己记住。\n"
+                + "• 「中/英」键切换中英文。中文模式的标点是全角（，。？！）。\n"
+                + "• 😊 = emoji（🕘 是你最常用的），里面再按 GIF。\n"
+                + "• 不在打字时，键盘上面那条 = 云剪贴板，点一下打进去；长按 = 放进手机剪贴板。\n"
+                + "• 飞贴键盘开着的时候，手机 copy 的会自动飞去电脑 / iPad；别台设备 copy 的也会自动进手机剪贴板。\n"
                 + "• 不想切键盘：选字之后菜单里有「飞贴」；分享也有「飞贴」。\n"
                 + "• 下拉快捷开关 → 编辑 → 把「飞贴·发送」「飞贴·接收」拉进去：一按就把剪贴板发出去 / 把最新的收进来。",
                 14));

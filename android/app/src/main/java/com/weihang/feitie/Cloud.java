@@ -50,6 +50,40 @@ public class Cloud {
 
     public void setDevice(String d) { sp.edit().putString("dev", d.trim()).apply(); }
 
+    public String giphyKey() { return sp.getString("giphy", ""); }
+    public void setGiphyKey(String k) { sp.edit().putString("giphy", k.trim()).apply(); }
+
+    public boolean zhMode() { return sp.getBoolean("zh", true); }
+    public void setZhMode(boolean b) { sp.edit().putBoolean("zh", b).apply(); }
+
+    public SharedPreferences prefs() { return sp; }
+
+    /** 普通 GET（GIPHY 用） */
+    public static byte[] getBytes(String url) throws Exception {
+        HttpURLConnection c = (HttpURLConnection) new URL(url).openConnection();
+        try {
+            c.setConnectTimeout(8000);
+            c.setReadTimeout(15000);
+            int code = c.getResponseCode();
+            InputStream is = code >= 400 ? c.getErrorStream() : c.getInputStream();
+            ByteArrayOutputStream bo = new ByteArrayOutputStream();
+            if (is != null) {
+                byte[] buf = new byte[16384];
+                int n;
+                while ((n = is.read(buf)) > 0) bo.write(buf, 0, n);
+                is.close();
+            }
+            if (code >= 400) {
+                String t = new String(bo.toByteArray(), StandardCharsets.UTF_8);
+                try { JSONObject j = new JSONObject(t); t = j.optJSONObject("meta") != null ? j.getJSONObject("meta").optString("msg", t) : j.optString("message", t); } catch (Exception ignored) { }
+                throw new Exception(code + " " + t);
+            }
+            return bo.toByteArray();
+        } finally {
+            c.disconnect();
+        }
+    }
+
     public long lastId() { return sp.getLong("lastId", 0); }
     public void setLastId(long id) { sp.edit().putLong("lastId", id).apply(); }
 
