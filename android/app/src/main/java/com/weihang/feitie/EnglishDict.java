@@ -80,6 +80,43 @@ public final class EnglishDict {
         return out;
     }
 
+    // ---- 9 键：英文 T9（delete = 335383） ----
+    private HashMap<String, ArrayList<String>> t9 = null;
+    private static final String KEYS = "22233344455566677778889999";
+
+    private static String code(String w) {
+        StringBuilder b = new StringBuilder(w.length());
+        for (int i = 0; i < w.length(); i++) {
+            char c = w.charAt(i);
+            if (c < 'a' || c > 'z') return null;
+            b.append(KEYS.charAt(c - 'a'));
+        }
+        return b.toString();
+    }
+
+    /** 按键数字刚好对上的英文词，常用的在前 */
+    public synchronized List<String> lookupT9(String digits, int max) {
+        List<String> out = new ArrayList<>();
+        if (digits.length() < 3) return out;
+        if (t9 == null) {
+            t9 = new HashMap<>();
+            for (String w : rank.keySet()) {
+                String c = code(w);
+                if (c == null) continue;
+                ArrayList<String> l = t9.get(c);
+                if (l == null) { l = new ArrayList<>(); t9.put(c, l); }
+                l.add(w);
+            }
+        }
+        ArrayList<String> all = new ArrayList<>();
+        ArrayList<String> l = t9.get(digits);
+        if (l != null) all.addAll(l);
+        for (String w : user.keySet()) if (!rank.containsKey(w) && digits.equals(code(w))) all.add(w);
+        all.sort((a, b) -> Double.compare(score(b), score(a)));
+        for (String w : all) { if (out.size() >= max) break; out.add(w); }
+        return out;
+    }
+
     // ---- 存档 / 云同步 ----
     public synchronized String export() {
         StringBuilder b = new StringBuilder();
