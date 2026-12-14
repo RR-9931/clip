@@ -11,6 +11,7 @@ import java.io.Reader;
 import java.io.Writer;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Collections;
 import java.util.HashMap;
 import java.util.HashSet;
@@ -31,7 +32,7 @@ public final class PinyinEngine {
         public final int consumed;      // 吃掉输入的前几个字母
         public final boolean exact;     // 每个音节都完整对上
         public final double score;
-        Cand(String w, String py, int consumed, boolean exact, double score) {
+        public Cand(String w, String py, int consumed, boolean exact, double score) {
             this.word = w; this.py = py; this.consumed = consumed; this.exact = exact; this.score = score;
         }
         @Override public String toString() { return word; }
@@ -106,8 +107,21 @@ public final class PinyinEngine {
         }
     }
 
-    /** 一段输入（字母、或 9 键数字、或混着）可能是哪些拼音开头 */
+    private final HashMap<String, List<String>> candsCache = new HashMap<>();
+    private final HashMap<String, Boolean> fullCache = new HashMap<>();
+
+    /** 一段输入（字母、或 9 键数字、或混着）可能是哪些拼音开头（有快取） */
     private List<String> cands(String piece) {
+        List<String> r = candsCache.get(piece);
+        if (r == null) {
+            if (candsCache.size() > 20000) candsCache.clear();
+            r = cands0(piece);
+            candsCache.put(piece, r);
+        }
+        return r;
+    }
+
+    private List<String> cands0(String piece) {
         boolean dig = false;
         for (int i = 0; i < piece.length(); i++) if (isDigit(piece.charAt(i))) { dig = true; break; }
         if (!dig) return prefix.contains(piece) ? Collections.singletonList(piece) : Collections.<String>emptyList();
@@ -128,8 +142,14 @@ public final class PinyinEngine {
     }
 
     private boolean anyFull(String piece) {
-        for (String x : cands(piece)) if (syll.contains(x)) return true;
-        return false;
+        Boolean b = fullCache.get(piece);
+        if (b == null) {
+            if (fullCache.size() > 20000) fullCache.clear();
+            b = false;
+            for (String x : cands(piece)) if (syll.contains(x)) { b = true; break; }
+            fullCache.put(piece, b);
+        }
+        return b;
     }
 
     // ---------------- 用户词频 ----------------
@@ -217,7 +237,7 @@ public final class PinyinEngine {
     /** 把输入切成「音节或音节开头」，ends[i] = 第 i 段在原输入的结束位置 */
     private void seg(String s, int pos, ArrayList<String> cur, ArrayList<Integer> ends,
                      List<String[]> out, List<int[]> outEnds) {
-        if (out.size() >= 150) return;
+        if (out.size() >= segCap) return;
         while (pos < s.length() && s.charAt(pos) == '\'') pos++;
         if (pos >= s.length()) {
             if (!cur.isEmpty()) {
@@ -286,6 +306,13 @@ public final class PinyinEngine {
         return out;
     }
 
+    private int segCap = 150;
+
+    private static boolean hasDigitStr(String s) {
+        for (int i = 0; i < s.length(); i++) if (isDigit(s.charAt(i))) return true;
+        return false;
+    }
+
     private double score(int wt, int cnt) {
         return Math.log(wt + 1.0) + 2.5 * Math.log(1.0 + cnt);
     }
@@ -296,6 +323,7 @@ public final class PinyinEngine {
         input = input.toLowerCase();
         List<String[]> segs = new ArrayList<>();
         List<int[]> segEnds = new ArrayList<>();
+        segCap = hasDigitStr(input) ? 60 : 150;
         seg(input, 0, new ArrayList<>(), new ArrayList<>(), segs, segEnds);
 
         HashMap<String, Cand> best = new HashMap<>();
@@ -304,6 +332,7 @@ public final class PinyinEngine {
             String[] S = segs.get(si);
             int[] E = segEnds.get(si);
             for (int k = S.length; k >= 1; k--) {
+                if (k < S.length && si >= 3) break;   // 只吃掉一部分的候选：只看最好的 3 种切法就够
                 StringBuilder key = new StringBuilder();
                 for (int i = 0; i < k; i++) key.append(S[i]).append('|');
                 if (!done.add(key.toString())) continue;
@@ -330,6 +359,11 @@ public final class PinyinEngine {
             }
         }
         res.addAll(best.values());
+        Cand sen = sentence(segs, segEnds);
+        if (sen != null) {
+            Cand o = best.get(sen.word);
+            if (o == null || o.consumed < sen.consumed) { res.remove(o); res.add(sen); }
+        }
         Collections.sort(res, (a, b) -> {
             if (a.consumed != b.consumed) return b.consumed - a.consumed;
             if (a.exact != b.exact) return a.exact ? -1 : 1;
@@ -349,6 +383,79 @@ public final class PinyinEngine {
         return n;
     }
 
+    /**
+     * 整句：用第一种「每段都是完整音节」的切法，动态规划挑出最好的一串词，
+     * 例如 wo'jin'tian'hen'hao → 我 + 今天 + 很好。
+     */
+    private Cand sentence(List<String[]> segs, List<int[]> ends) {
+        for (int si = 0; si < segs.size() && si < 3; si++) {
+            String[] S = segs.get(si);
+            int n = S.length;
+            if (n < 3) return null;
+            boolean[] full = new boolean[n];
+            boolean allFull = true;
+            for (int i = 0; i < n; i++) { full[i] = anyFull(S[i]); if (!full[i] && i < n - 1) allFull = false; }
+            if (!allFull) continue;
+            double[] bs = new double[n + 1];
+            int[] from = new int[n + 1];
+            String[][] word = new String[n + 1][];
+            Arrays.fill(bs, Double.NEGATIVE_INFINITY);
+            bs[0] = 0;
+            for (int j = 1; j <= n; j++) {
+                for (int i = Math.max(0, j - 5); i < j; i++) {
+                    if (bs[i] == Double.NEGATIVE_INFINITY) continue;
+                    String[] w = bestExact(S, full, i, j);
+                    if (w == null) continue;
+                    double sc = bs[i] + Double.parseDouble(w[2]) - 20.0;   // 每多一个词扣分 → 喜欢长词
+                    if (sc > bs[j]) { bs[j] = sc; from[j] = i; word[j] = w; }
+                }
+            }
+            if (bs[n] == Double.NEGATIVE_INFINITY) continue;
+            StringBuilder w = new StringBuilder(), py = new StringBuilder();
+            ArrayList<String[]> parts = new ArrayList<>();
+            for (int j = n; j > 0; j = from[j]) parts.add(0, word[j]);
+            if (parts.size() < 2) return null;     // 一个词就对得上的，普通候选已经有了
+            for (String[] p : parts) {
+                w.append(p[0]);
+                if (py.length() > 0) py.append(' ');
+                py.append(p[1]);
+            }
+            return new Cand(w.toString(), py.toString(), ends.get(si)[n - 1], true, 1e8);
+        }
+        return null;
+    }
+
+    /** S[i..j) 这几段，完整对上的最常用的词（最后一段可以只打开头）。回传 {词, 拼音, 分数} */
+    private String[] bestExact(String[] S, boolean[] full, int i, int j) {
+        int k = j - i;
+        String[] sub = new String[k];
+        boolean[] f = new boolean[k];
+        System.arraycopy(S, i, sub, 0, k);
+        System.arraycopy(full, i, f, 0, k);
+        String[] bestW = null;
+        double bestSc = Double.NEGATIVE_INFINITY;
+        for (String ab : abbrs(sub, k)) {
+            Group g = groups.get(ab);
+            if (g != null) {
+                for (int x = 0; x < g.w.length; x++) {
+                    int m = match(g.py[x], sub, f, k);
+                    if (m < 0 || (m == 0 && j < S.length)) continue;
+                    double sc = score(g.wt[x], count(g.w[x], g.py[x]));
+                    if (sc > bestSc) { bestSc = sc; bestW = new String[]{g.w[x], g.py[x], Double.toString(sc)}; }
+                    break;   // 组里是按词频排的，第一个对上的就是最好的（用户次数另外算）
+                }
+            }
+            ArrayList<String[]> up = userPhrases.get(ab);
+            if (up != null) for (String[] p : up) {
+                int m = match(p[1], sub, f, k);
+                if (m < 0 || (m == 0 && j < S.length)) continue;
+                double sc = score(2000, count(p[0], p[1]));
+                if (sc > bestSc) { bestSc = sc; bestW = new String[]{p[0], p[1], Double.toString(sc)}; }
+            }
+        }
+        return bestW;
+    }
+
     private static void offer(HashMap<String, Cand> best, Cand c) {
         Cand o = best.get(c.word);
         if (o == null || better(c, o)) best.put(c.word, c);
@@ -361,8 +468,17 @@ public final class PinyinEngine {
     }
 
     /** 给候选条上面显示：ni'hao'ma（9 键的数字会换成最可能的拼音） */
+    private String prettyIn = null, prettyOut = null;
+
     public synchronized String pretty(String input) {
         if (!loaded) return input;
+        if (input.equals(prettyIn)) return prettyOut;
+        prettyIn = input;
+        prettyOut = pretty0(input);
+        return prettyOut;
+    }
+
+    private String pretty0(String input) {
         List<String[]> segs = new ArrayList<>();
         List<int[]> ends = new ArrayList<>();
         seg(input.toLowerCase(), 0, new ArrayList<>(), new ArrayList<>(), segs, ends);

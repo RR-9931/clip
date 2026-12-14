@@ -75,7 +75,7 @@ public class FeitieIME extends InputMethodService {
     private static final long POLL_MS = 2500;
     private static final long SYNC_EVERY = 30 * 60 * 1000L;
     private static final int SHOW_N = 15;
-    private static final int P_KEYS = 0, P_EMOJI = 1, P_GIF = 2, P_MORE = 3, P_PHRASE = 4, P_TRANS = 5;
+    private static final int P_KEYS = 0, P_EMOJI = 1, P_GIF = 2, P_MORE = 3, P_PHRASE = 4, P_TRANS = 5, P_CLIP = 6;
     private static final String EMO = "\u0001";   // 候选里的 emoji 记号
 
     private Cloud cloud;
@@ -112,7 +112,10 @@ public class FeitieIME extends InputMethodService {
 
     // 拼音
     private final StringBuilder comp = new StringBuilder();
-    private final List<PinyinEngine.Cand> picks = new ArrayList<>();
+    private final List<PinyinEngine.Cand> picks = new ArrayList<>();   // 已经选了、还没送出去的词
+    private final List<String> pickRaw = new ArrayList<>();             // 每个选的词吃掉的原始输入（按删除时还原）
+    private LinearLayout t9Col;
+    private android.database.ContentObserver shotObserver;
     private List<PinyinEngine.Cand> cands = new ArrayList<>();
 
     // GIF 搜索时打字进搜索框
@@ -204,15 +207,85 @@ public class FeitieIME extends InputMethodService {
         vibrator = (Vibrator) getSystemService(Context.VIBRATOR_SERVICE);
         if (cm != null) cm.addPrimaryClipChangedListener(clipListener);
         readSettings();
+        updateShotObserver();
         new Thread(() -> {
             loadEmojiZh();
+            Dict.en(this);
             Dict.get(this);
             main.post(() -> { if (comp.length() > 0) updateComp(); });
             maybeSync();
         }, "feitie-dict").start();
     }
 
+    // ---------- 手机截图 → 自动飞 ----------
+    private boolean canReadImages() {
+        String perm = android.os.Build.VERSION.SDK_INT >= 33 ? "android.permission.READ_MEDIA_IMAGES" : "android.permission.READ_EXTERNAL_STORAGE";
+        return checkSelfPermission(perm) == android.content.pm.PackageManager.PERMISSION_GRANTED;
+    }
+
+    private void updateShotObserver() {
+        boolean want = sp.getBoolean("autoShot", false) && cloud.ready() && canReadImages();
+        if (want && shotObserver == null) {
+            shotObserver = new android.database.ContentObserver(main) {
+                @Override public void onChange(boolean self) {
+                    main.removeCallbacks(checkShot);
+                    main.postDelayed(checkShot, 1500);   // 等它写完
+                }
+            };
+            getContentResolver().registerContentObserver(android.provider.MediaStore.Images.Media.EXTERNAL_CONTENT_URI, true, shotObserver);
+            if (sp.getLong("lastShot", 0) == 0) sp.edit().putLong("lastShot", newestShotId()).apply();   // 旧的截图不传
+        } else if (!want && shotObserver != null) {
+            getContentResolver().unregisterContentObserver(shotObserver);
+            shotObserver = null;
+        }
+    }
+
+    private final Runnable checkShot = () -> bg.execute(this::uploadNewShot);
+
+    private long newestShotId() {
+        long[] r = findShot();
+        return r == null ? 0 : r[0];
+    }
+
+    /** 最新一张截图 {id, 几秒前} */
+    private long[] findShot() {
+        String[] proj = {android.provider.MediaStore.Images.Media._ID, android.provider.MediaStore.Images.Media.DATE_ADDED,
+                android.provider.MediaStore.Images.Media.RELATIVE_PATH, android.provider.MediaStore.Images.Media.DISPLAY_NAME};
+        try (android.database.Cursor c = getContentResolver().query(android.provider.MediaStore.Images.Media.EXTERNAL_CONTENT_URI,
+                proj, null, null, android.provider.MediaStore.Images.Media.DATE_ADDED + " DESC")) {
+            if (c == null) return null;
+            int n = 0;
+            while (c.moveToNext() && n++ < 5) {
+                String path = c.getString(2) == null ? "" : c.getString(2).toLowerCase();
+                String name = c.getString(3) == null ? "" : c.getString(3).toLowerCase();
+                if (path.contains("screenshot") || name.startsWith("screenshot")) {
+                    return new long[]{c.getLong(0), System.currentTimeMillis() / 1000 - c.getLong(1)};
+                }
+            }
+        } catch (Exception ignored) { }
+        return null;
+    }
+
+    private void uploadNewShot() {
+        long[] r = findShot();
+        if (r == null || r[0] <= sp.getLong("lastShot", 0) || r[1] > 60) return;
+        sp.edit().putLong("lastShot", r[0]).apply();
+        Uri u = android.content.ContentUris.withAppendedId(android.provider.MediaStore.Images.Media.EXTERNAL_CONTENT_URI, r[0]);
+        main.post(() -> setStatus("📸 截图上传中…", false));
+        String err = null;
+        try {
+            Object[] p = Img.prepare(this, u);
+            cloud.pushImage((byte[]) p[0], (String) p[1], (String) p[2]);
+        } catch (Exception e) { err = e.getMessage(); }
+        final String er = err;
+        main.post(() -> {
+            if (er != null) setStatus("✗ 截图上传失败：" + er, true);
+            else { setStatus("📸 截图飞出去了", false); pull(false); }
+        });
+    }
+
     @Override public void onDestroy() {
+        if (shotObserver != null) getContentResolver().unregisterContentObserver(shotObserver);
         if (cm != null) cm.removePrimaryClipChangedListener(clipListener);
         new Thread(() -> Dict.save(this)).start();
         main.removeCallbacksAndMessages(null);
@@ -286,8 +359,10 @@ public class FeitieIME extends InputMethodService {
         if (root != null && oldH != keyH) {
             panelBox.setLayoutParams(new LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, dp(4 * rowH())));
         }
+        updateShotObserver();
         comp.setLength(0);
         picks.clear();
+        pickRaw.clear();
         cands = new ArrayList<>();
         searchMode = false;
         searchBuf.setLength(0);
@@ -295,7 +370,7 @@ public class FeitieIME extends InputMethodService {
         layer = 0;
         int cls = info.inputType & InputType.TYPE_MASK_CLASS;
         if (cls == InputType.TYPE_CLASS_NUMBER || cls == InputType.TYPE_CLASS_PHONE) layer = 1;
-        if (panel == P_MORE) panel = P_KEYS;
+        if (panel == P_MORE || panel == P_TRANS || panel == P_CLIP) panel = P_KEYS;
         if (root != null) renderAll();
         visible = true;
         onLocalClipChanged();
@@ -317,6 +392,7 @@ public class FeitieIME extends InputMethodService {
         super.onFinishInput();
         comp.setLength(0);
         picks.clear();
+        pickRaw.clear();
     }
 
     // =================================================================
@@ -357,20 +433,22 @@ public class FeitieIME extends InputMethodService {
             left.setEllipsize(TextUtils.TruncateAt.END);
             left.setTextColor(statusBad ? cBad : cText2);
             left.setText(statusText);
-            headBox.addView(smallBtn("译", v -> {
-                if (panel == P_TRANS) { panel = P_KEYS; } else { panel = P_TRANS; trSrc = currentText(); trOut = ""; trMsg = ""; }
-                renderAll();
-                if (panel == P_TRANS && !trSrc.trim().isEmpty()) translate();
-            }));
-            headBox.addView(smallBtn("📝", v -> { panel = panel == P_PHRASE ? P_KEYS : P_PHRASE; renderAll(); }));
-            headBox.addView(smallBtn("🌐", v -> switchToNextInputMethod(false), v -> { pickInputMethod(); return true; }));
             headBox.addView(smallBtn("⟳", v -> pull(true)));
-            headBox.addView(smallBtn("⚙", v -> openSettings()));
         }
     }
 
     /** 候选条上面那行拼音 */
+    private String pickedWords() {
+        StringBuilder b = new StringBuilder();
+        for (PinyinEngine.Cand c : picks) b.append(c.word);
+        return b.toString();
+    }
+
     private String headPinyin() {
+        return pickedWords() + pinyinOnly();
+    }
+
+    private String pinyinOnly() {
         PinyinEngine e = Dict.peek();
         if (e == null || !e.isLoaded()) return comp.toString();
         if (hasDigit(comp)) {   // 9 键：显示第一个候选的拼音
@@ -431,35 +509,87 @@ public class FeitieIME extends InputMethodService {
             row.addView(label("打字搜 GIF（中文英文都可以），按「搜」或 ⏎"));
             return;
         }
+        // 工具列：大按钮
+        stripBox.removeAllViews();
+        stripBox.addView(toolBtn(freshId != 0 ? "📋•" : "📋", panel == P_CLIP, freshId != 0, v -> {
+            freshId = 0;
+            panel = panel == P_CLIP ? P_KEYS : P_CLIP;
+            renderAll();
+        }, null));
+        stripBox.addView(toolBtn("译", panel == P_TRANS, false, v -> {
+            if (panel == P_TRANS) { panel = P_KEYS; } else { panel = P_TRANS; trSrc = currentText(); trOut = ""; trMsg = ""; }
+            renderAll();
+            if (panel == P_TRANS && !trSrc.trim().isEmpty()) translate();
+        }, null));
+        stripBox.addView(toolBtn("📝", panel == P_PHRASE, false, v -> { panel = panel == P_PHRASE ? P_KEYS : P_PHRASE; renderAll(); }, null));
+        stripBox.addView(toolBtn("😊", panel == P_EMOJI, false, v -> { panel = panel == P_EMOJI ? P_KEYS : P_EMOJI; renderAll(); }, null));
+        stripBox.addView(toolBtn("GIF", panel == P_GIF, false, v -> {
+            panel = panel == P_GIF ? P_KEYS : P_GIF;
+            renderAll();
+            if (panel == P_GIF && gifs.isEmpty() && gifMsg == null) loadGifs(null);
+        }, null));
+        stripBox.addView(toolBtn("🌐", false, false, v -> switchToNextInputMethod(false), v -> { pickInputMethod(); return true; }));
+        stripBox.addView(toolBtn("⚙", false, false, v -> openSettings(), null));
+    }
+
+    private TextView toolBtn(String label, boolean on, boolean hot, View.OnClickListener l, View.OnLongClickListener ll) {
+        TextView t = new TextView(this);
+        t.setText(label);
+        t.setGravity(Gravity.CENTER);
+        t.setTextSize(TypedValue.COMPLEX_UNIT_SP, label.equals("译") || label.equals("GIF") ? 17 : 21);
+        t.setTextColor(on || hot ? cOnAcc : cText);
+        t.setBackground(ripple(hot ? cAcc : on ? cAcc : 0x00000000, dp(12)));
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(0, dp(40), 1f);
+        lp.setMargins(dp(2), dp(2), dp(2), dp(2));
+        t.setLayoutParams(lp);
+        t.setOnClickListener(v -> { tap(); l.onClick(v); });
+        if (ll != null) t.setOnLongClickListener(ll);
+        return t;
+    }
+
+    /** 云剪贴板面板：按进来才看到 */
+    private void buildClip() {
+        ScrollView sv = new ScrollView(this);
+        LinearLayout col = new LinearLayout(this);
+        col.setOrientation(LinearLayout.VERTICAL);
+        sv.addView(col);
         if (!cloud.ready()) {
-            row.addView(chip("还没配对 → 点我去设定", true, v -> openSettings(), null));
-            return;
-        }
-        if (items.isEmpty()) {
-            row.addView(chip("云剪贴板是空的，去别台设备 copy 点东西", false, null, null));
-            return;
+            col.addView(chip("还没配对 → 点我去设定", true, v -> openSettings(), null));
+        } else if (items.isEmpty()) {
+            col.addView(label("云剪贴板是空的，去别台设备 copy 点东西"));
         }
         for (final Cloud.Item it : items) {
-            String icon = cloud.device().equals(it.device) ? "" : devIcon(it.device) + " ";
-            if (it.isImage()) {
-                row.addView(chip(icon + "🖼 " + (it.meta.isEmpty() ? "图片" : it.meta), it.id == freshId,
-                        v -> { fetchImage(it, false); if (it.id == freshId) { freshId = 0; renderStrip(); } },
-                        v -> { fetchImage(it, true); return true; }));
-                continue;
+            TextView t = new TextView(this);
+            String who = devIcon(it.device) + " " + (it.device == null ? "" : it.device);
+            String body;
+            if (it.isImage()) body = "🖼 图片 " + it.meta;
+            else {
+                body = it.content.trim();
+                if (body.length() > 120) body = body.substring(0, 120) + "…";
             }
-            String one = it.content.replaceAll("\\s+", " ").trim();
-            if (one.length() > 22) one = one.substring(0, 22) + "…";
-            row.addView(chip(icon + one, it.id == freshId,
-                    v -> {
-                        out(it.content);
-                        if (it.id == freshId) { freshId = 0; renderStrip(); }
-                    },
-                    v -> {
-                        putLocalClip(it.content);
-                        Toast.makeText(this, "放进手机剪贴板了", Toast.LENGTH_SHORT).show();
-                        return true;
-                    }));
+            t.setText(body + "\n" + who);
+            t.setMaxLines(3);
+            t.setEllipsize(TextUtils.TruncateAt.END);
+            t.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14 * fontPct / 100f);
+            t.setTextColor(cText);
+            t.setPadding(dp(12), dp(8), dp(12), dp(8));
+            t.setBackground(ripple(cKey, dp(12)));
+            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+            lp.setMargins(dp(4), dp(3), dp(4), dp(3));
+            t.setLayoutParams(lp);
+            t.setOnClickListener(v -> {
+                tap();
+                if (it.isImage()) fetchImage(it, false); else out(it.content);
+            });
+            t.setOnLongClickListener(v -> {
+                if (it.isImage()) fetchImage(it, true);
+                else { putLocalClip(it.content); Toast.makeText(this, "放进手机剪贴板了", Toast.LENGTH_SHORT).show(); }
+                return true;
+            });
+            col.addView(t);
         }
+        panelBox.addView(sv, new LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f));
+        panelBox.addView(bottomRow(label("点 = 贴上 · 长按 = 放进剪贴板 / 存相册")));
     }
 
     private static String candLabel(PinyinEngine.Cand c) {
@@ -478,6 +608,7 @@ public class FeitieIME extends InputMethodService {
             case P_MORE: buildMore(); break;
             case P_PHRASE: buildPhrases(); break;
             case P_TRANS: buildTrans(); break;
+            case P_CLIP: buildClip(); break;
             default:
                 if (useT9()) buildT9();
                 else buildKeys();
@@ -696,26 +827,18 @@ public class FeitieIME extends InputMethodService {
         LinearLayout top = hbox();
         top.setGravity(Gravity.TOP);
 
-        // 左：没打字 = 标点；打了数字 = 拼音选项
+        // 左：没打字 = 标点（可以在设定改）；打了数字 = 拼音选项
         ScrollView sv = new ScrollView(this);
         sv.setVerticalScrollBarEnabled(false);
         GradientDrawable sbg = new GradientDrawable();
         sbg.setColor(cFunc);
         sbg.setCornerRadius(dp(7));
         sv.setBackground(sbg);
-        LinearLayout col = new LinearLayout(this);
-        col.setOrientation(LinearLayout.VERTICAL);
-        sv.addView(col);
-        int lock = lockedLen();
-        List<String> opts = new ArrayList<>();
-        PinyinEngine e = Dict.peek();
-        if (comp.length() > lock && e != null && e.isLoaded()) opts = e.firstOptions(comp.substring(lock));
-        if (!opts.isEmpty()) {
-            for (final String o : opts) col.addView(colItem(o, true, v -> { tap(); lockSyllable(o); }));
-        } else {
-            for (final String p : T9_PUNCT) col.addView(colItem(p, false, v -> { tap(); onSymbolLiteral(p); }));
-        }
-        LinearLayout.LayoutParams lpL = new LinearLayout.LayoutParams(0, dp(3 * rh) - dp(8), 1.15f);
+        t9Col = new LinearLayout(this);
+        t9Col.setOrientation(LinearLayout.VERTICAL);
+        sv.addView(t9Col);
+        fillT9Col();
+        LinearLayout.LayoutParams lpL = new LinearLayout.LayoutParams(0, dp(3 * rh) - dp(8), 0.8f);
         lpL.setMargins(dp(3), dp(4), dp(3), dp(4));
         top.addView(sv, lpL);
 
@@ -734,14 +857,14 @@ public class FeitieIME extends InputMethodService {
             }
             mid.addView(rr);
         }
-        top.addView(mid, new LinearLayout.LayoutParams(0, dp(3 * rh), 3.3f));
+        top.addView(mid, new LinearLayout.LayoutParams(0, dp(3 * rh), 3.4f));
 
         // 右：删除、重输、回车
         LinearLayout right = new LinearLayout(this);
         right.setOrientation(LinearLayout.VERTICAL);
         right.addView(wrapRow(deleteKey(1f)));
         KeyView clr = key("重输", 1f, true);
-        clr.setOnClickListener(v -> { tap(); comp.setLength(0); picks.clear(); updateComp(); });
+        clr.setOnClickListener(v -> { tap(); clearAll(); });
         right.addView(wrapRow(clr));
         right.addView(wrapRow(enterKey(1f)));
         top.addView(right, new LinearLayout.LayoutParams(0, dp(3 * rh), 1.15f));
@@ -758,6 +881,29 @@ public class FeitieIME extends InputMethodService {
         full.setOnClickListener(v -> { tap(); toggleLayout(); });
         r4.addView(full);
         panelBox.addView(r4);
+    }
+
+    private void fillT9Col() {
+        if (t9Col == null) return;
+        t9Col.removeAllViews();
+        int lock = lockedLen();
+        List<String> opts = new ArrayList<>();
+        PinyinEngine e = Dict.peek();
+        if (comp.length() > lock && e != null && e.isLoaded()) opts = e.firstOptions(comp.substring(lock));
+        if (!opts.isEmpty()) {
+            for (final String o : opts) t9Col.addView(colItem(o, true, v -> { tap(); lockSyllable(o); }));
+        } else {
+            for (final String p : t9Punct()) t9Col.addView(colItem(p, false, v -> { tap(); onSymbolLiteral(p); }));
+        }
+        if (t9Col.getParent() instanceof ScrollView) ((ScrollView) t9Col.getParent()).scrollTo(0, 0);
+    }
+
+    private List<String> t9Punct() {
+        String raw = sp.getString("t9punct", "").trim();
+        if (raw.isEmpty()) return Arrays.asList(T9_PUNCT);
+        List<String> out = new ArrayList<>();
+        for (String x : raw.split("\\s+")) if (!x.isEmpty()) out.add(x);
+        return out.isEmpty() ? Arrays.asList(T9_PUNCT) : out;
     }
 
     private LinearLayout wrapRow(View v) {
@@ -858,8 +1004,12 @@ public class FeitieIME extends InputMethodService {
 
     private void onDelete() {
         if (comp.length() > 0) {
-            comp.deleteCharAt(comp.length() - 1);
-            if (comp.length() == 0) picks.clear();
+            if (!picks.isEmpty()) {          // 选了几个词又按删除 = 取消最后一个选词
+                comp.insert(0, pickRaw.remove(pickRaw.size() - 1));
+                picks.remove(picks.size() - 1);
+            } else {
+                comp.deleteCharAt(comp.length() - 1);
+            }
             updateComp();
             return;
         }
@@ -910,20 +1060,25 @@ public class FeitieIME extends InputMethodService {
                 InputConnection ic = getCurrentInputConnection();
                 if (ic != null) ic.finishComposingText();
             }
-            if (panel == P_MORE) panel = P_KEYS;
         } else {
             cands = e != null ? e.query(comp.toString(), 80) : new ArrayList<>();
+            cands = Mix.merge(cands, comp.toString(), Dict.peekEn());   // 中英混输
             addEmojiCands();
             List<PinyinEngine.Cand> ph = phraseCands();
             if (!ph.isEmpty()) { ph.addAll(cands); cands = ph; }
             if (!searchMode) {
                 InputConnection ic = getCurrentInputConnection();
-                if (ic != null) ic.setComposingText(hasDigit(comp) ? headPinyin().replace("'", "") : comp.toString().replace("'", ""), 1);
+                if (ic != null) ic.setComposingText(pickedWords() + (hasDigit(comp) ? pinyinOnly().replace("'", "") : comp.toString().replace("'", "")), 1);
             }
         }
         renderHead();
         renderStrip();
-        if (panel == P_MORE || comp.length() == 0 || useT9()) renderPanel();
+        if (panel == P_MORE) {
+            if (comp.length() == 0) panel = P_KEYS;
+            renderPanel();
+        } else if (panel == P_KEYS && useT9()) {
+            fillT9Col();
+        }
     }
 
     /** 前几个候选有对应的 emoji → 插在第二个位置 */
@@ -933,7 +1088,7 @@ public class FeitieIME extends InputMethodService {
         List<String> es = new ArrayList<>();
         for (int i = 0; i < Math.min(3, cands.size()) && es.size() < 3; i++) {
             PinyinEngine.Cand c = cands.get(i);
-            if (c.py.isEmpty() || c.consumed < comp.length()) continue;
+            if (c.py.isEmpty() || Mix.EN.equals(c.py) || c.consumed < comp.length()) continue;
             String[] e = m.get(c.word);
             if (e != null) for (String x : e) if (!es.contains(x) && es.size() < 3) es.add(x);
         }
@@ -971,46 +1126,74 @@ public class FeitieIME extends InputMethodService {
     }
 
     private void pick(PinyinEngine.Cand c) {
-        InputConnection ic = searchMode ? null : getCurrentInputConnection();
-        if (ic != null) ic.beginBatchEdit();
-        if (searchMode) searchBuf.append(c.word);
-        else if (ic != null) ic.commitText(c.word, 1);
-
-        PinyinEngine e = Dict.peek();
-        if (c.py.isEmpty() || EMO.equals(c.py)) {   // 快捷短语 / emoji
+        if (c.py.isEmpty() || EMO.equals(c.py)) {   // 快捷短语 / emoji：连同已选的一起送出
             if (EMO.equals(c.py)) { loadEmoji(); usedEmoji(c.word); }
-            comp.setLength(0);
-            picks.clear();
-        } else {
-            if (e != null) e.picked(c.word, c.py);
-            picks.add(c);
-            comp.delete(0, Math.min(c.consumed, comp.length()));
-            while (comp.length() > 0 && comp.charAt(0) == '\'') comp.deleteCharAt(0);
-            if (comp.length() == 0) {
-                if (picks.size() >= 2 && e != null) {
-                    StringBuilder w = new StringBuilder(), py = new StringBuilder();
-                    for (PinyinEngine.Cand p : picks) {
-                        w.append(p.word);
-                        if (py.length() > 0) py.append(' ');
-                        py.append(p.py);
-                    }
-                    e.learnPhrase(w.toString(), py.toString());
-                }
-                picks.clear();
-            }
+            String text = pickedWords() + c.word;
+            resetComp();
+            outFinal(text);
+            return;
         }
-        updateComp();
-        if (ic != null) ic.endBatchEdit();
+        picks.add(c);
+        int n = Math.min(c.consumed, comp.length());
+        pickRaw.add(comp.substring(0, n));
+        comp.delete(0, n);
+        while (comp.length() > 0 && comp.charAt(0) == '\'') comp.deleteCharAt(0);
+        if (comp.length() > 0) { updateComp(); return; }
+
+        // 全部选完 → 送出去，顺便学习
+        PinyinEngine e = Dict.peek();
+        EnglishDict ed = Dict.peekEn();
+        String words = pickedWords();
+        boolean hasEn = false;
+        for (PinyinEngine.Cand p : picks) if (Mix.EN.equals(p.py)) { hasEn = true; if (ed != null) ed.used(p.word); }
+        if (e != null) {
+            StringBuilder py = new StringBuilder();
+            for (PinyinEngine.Cand p : picks) {
+                if (Mix.EN.equals(p.py)) continue;
+                e.picked(p.word, p.py);
+                if (py.length() > 0) py.append(' ');
+                py.append(p.py);
+            }
+            if (picks.size() >= 2 && !hasEn) e.learnPhrase(words, py.toString());
+        }
+        resetComp();
+        outFinal(words);
     }
 
+    private void resetComp() {
+        comp.setLength(0);
+        picks.clear();
+        pickRaw.clear();
+    }
+
+    /** 把整段送进 app（会盖掉画底线的那段） */
+    private void outFinal(String text) {
+        if (searchMode) {
+            searchBuf.append(text);
+        } else {
+            InputConnection ic = getCurrentInputConnection();
+            if (ic != null) ic.commitText(text, 1);
+        }
+        updateComp();
+    }
+
+    /** ⏎：已选的字 + 剩下的拼音当字母送出 */
     private void commitRaw() {
         PinyinEngine e = Dict.peek();
         String raw = hasDigit(comp) && e != null && e.isLoaded() ? e.letters(comp.toString()) : comp.toString().replace("'", "");
-        comp.setLength(0);
-        picks.clear();
-        InputConnection ic = searchMode ? null : getCurrentInputConnection();
-        if (searchMode) searchBuf.append(raw);
-        else if (ic != null) ic.commitText(raw, 1);
+        if (!hasDigit(comp) && Dict.peekEn() != null) Dict.peekEn().used(raw);   // 按 ⏎ 打出来的英文 → 记住，下次当候选
+        String text = pickedWords() + raw;
+        resetComp();
+        outFinal(text);
+    }
+
+    /** 重输：拼音和已选的字全部不要 */
+    private void clearAll() {
+        resetComp();
+        if (!searchMode) {
+            InputConnection ic = getCurrentInputConnection();
+            if (ic != null) { ic.setComposingText("", 1); ic.finishComposingText(); }
+        }
         updateComp();
     }
 
@@ -1645,7 +1828,10 @@ public class FeitieIME extends InputMethodService {
             cloud.setLastId(top);
         }
         setStatus("● 已同步 · " + cloud.device(), false);
-        if ((since == 0 || !got.isEmpty()) && comp.length() == 0 && !searchMode) renderStrip();
+        if ((since == 0 || !got.isEmpty()) && comp.length() == 0 && !searchMode) {
+            renderStrip();
+            if (panel == P_CLIP) renderPanel();
+        }
     }
 
     private void putLocalClip(String text) {

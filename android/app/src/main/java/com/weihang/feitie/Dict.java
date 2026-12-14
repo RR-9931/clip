@@ -18,6 +18,7 @@ import java.util.Map;
 final class Dict {
 
     private static PinyinEngine E;
+    private static EnglishDict EN;
 
     private Dict() { }
 
@@ -38,9 +39,40 @@ final class Dict {
 
     static PinyinEngine peek() { return E; }
 
+    static File enFile(Context c) { return new File(c.getFilesDir(), "en_user.tsv"); }
+
+    /** 中英混输的英文词典（背景线程叫） */
+    static synchronized EnglishDict en(Context c) {
+        if (EN == null) {
+            EnglishDict d = new EnglishDict();
+            try (Reader r = new InputStreamReader(c.getAssets().open("en.txt"), StandardCharsets.UTF_8)) {
+                d.load(r);
+            } catch (Exception ignored) { }
+            try (Reader r = new InputStreamReader(new java.io.FileInputStream(enFile(c)), StandardCharsets.UTF_8)) {
+                StringBuilder b = new StringBuilder();
+                char[] buf = new char[8192];
+                int n;
+                while ((n = r.read(buf)) > 0) b.append(buf, 0, n);
+                d.merge(b.toString());
+                d.clean();
+            } catch (Exception ignored) { }
+            EN = d;
+        }
+        return EN;
+    }
+
+    static EnglishDict peekEn() { return EN; }
+
     static void save(Context c) {
         PinyinEngine e = E;
         if (e != null) e.saveUser(userFile(c));
+        EnglishDict d = EN;
+        if (d != null && d.isDirty()) {
+            try (java.io.Writer w = new java.io.OutputStreamWriter(new java.io.FileOutputStream(enFile(c)), StandardCharsets.UTF_8)) {
+                w.write(d.export());
+                d.clean();
+            } catch (Exception ignored) { }
+        }
     }
 
     // ---------------- 快捷短语 ----------------
@@ -103,6 +135,12 @@ final class Dict {
         cloud.kvPut("dict", mine);
         e.saveUser(userFile(c));
         int lines = mine.isEmpty() ? 0 : mine.split("\n").length;
+
+        // 1b) 英文词（中英混输学到的）
+        EnglishDict ed = en(c);
+        ed.merge(cloud.kvGet("en"));
+        cloud.kvPut("en", ed.export());
+        save(c);
 
         // 2) 快捷短语（整包，时间新的赢）
         String pr = cloud.kvGet("phrases");
