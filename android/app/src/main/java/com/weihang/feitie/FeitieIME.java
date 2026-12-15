@@ -105,6 +105,7 @@ public class FeitieIME extends InputMethodService {
     private String builtSig = "";
     private boolean numRow = false, popupOn = true;
     private int numRowPct = 70, candSize = 17;
+    private int keyGap = 6, sidePad = 4;     // 按键之间的缝、键盘两边留白（dp）
     private String[] calc = null;            // 光标前的算式 {算式, 答案, 有没有=}
     private String calcDismissed = "";
     private int symCat = 0;
@@ -361,6 +362,8 @@ public class FeitieIME extends InputMethodService {
         numRow = sp.getBoolean("numRow", false);
         numRowPct = Math.max(40, Math.min(100, sp.getInt("numRowPct", 70)));
         candSize = Math.max(12, Math.min(26, sp.getInt("candSize", 17)));
+        keyGap = Math.max(0, Math.min(8, sp.getInt("keyGap", 6)));
+        sidePad = Math.max(0, Math.min(12, sp.getInt("sidePad", 4)));
         popupOn = sp.getBoolean("popup", true);
     }
 
@@ -376,7 +379,7 @@ public class FeitieIME extends InputMethodService {
 
     private String settingsSig() {
         return sp.getString("theme", "auto") + "|" + KbTheme.hasBg(this, sp) + "|" + sp.getInt("keyAlpha", 75) + "|"
-                + sp.getLong("bgAt", 0) + "|" + keyH + "|" + fontPct + "|" + numRow + "|" + numRowPct + "|" + candSize + "|"
+                + sp.getLong("bgAt", 0) + "|" + keyH + "|" + fontPct + "|" + numRow + "|" + numRowPct + "|" + candSize + "|" + keyGap + "|" + sidePad + "|"
                 + (getResources().getConfiguration().uiMode & Configuration.UI_MODE_NIGHT_MASK);
     }
 
@@ -405,7 +408,7 @@ public class FeitieIME extends InputMethodService {
         }
         root = new LinearLayout(this);
         root.setOrientation(LinearLayout.VERTICAL);
-        root.setPadding(dp(4), dp(2), dp(4), dp(6));
+        root.setPadding(dp(sidePad), dp(2), dp(sidePad), dp(6));
         frame.addView(root, new android.widget.FrameLayout.LayoutParams(-1, -2));
         headBox = hbox();
         root.addView(headBox, new LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, dp(28)));
@@ -892,13 +895,13 @@ public class FeitieIME extends InputMethodService {
                 View k = nr.getChildAt(i);
                 LinearLayout.LayoutParams lp = (LinearLayout.LayoutParams) k.getLayoutParams();
                 lp.height = dp(numRowH());
-                lp.setMargins(dp(3), dp(3), dp(3), dp(3));
+                lp.setMargins(halfGap(), dp(3), halfGap(), dp(3));
                 if (k instanceof TextView) ((TextView) k).setTextSize(TypedValue.COMPLEX_UNIT_SP, Math.min(18, 8 + numRowH() / 5f) * fontPct / 100f);
             }
             panelBox.addView(nr);
         }
         panelBox.addView(charRow(L[0], 0));
-        panelBox.addView(charRow(L[1], layer == 0 ? 0.5f : 0));
+        panelBox.addView(charRow(L[1], layer == 0 ? 0.3f : 0));
 
         LinearLayout r3 = row();
         if (layer == 0) {
@@ -1227,7 +1230,7 @@ public class FeitieIME extends InputMethodService {
         sv.addView(t9Col);
         fillT9Col();
         LinearLayout.LayoutParams lpL = new LinearLayout.LayoutParams(0, dp(3 * rh) - dp(8), 0.8f);
-        lpL.setMargins(dp(3), dp(4), dp(3), dp(4));
+        lpL.setMargins(halfGap(), dp(4), halfGap(), dp(4));
         top.addView(sv, lpL);
 
         // 中：3×3
@@ -2456,7 +2459,7 @@ public class FeitieIME extends InputMethodService {
         t.hintSize = TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_SP, 10 * fontPct / 100f, getResources().getDisplayMetrics());
         t.setBackground(ripple(func ? cFunc : cKey, dp(7)));
         LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(0, dp(keyH), w);
-        lp.setMargins(dp(3), dp(4), dp(3), dp(4));
+        lp.setMargins(halfGap(), dp(4), halfGap(), dp(4));
         t.setLayoutParams(lp);
         t.setSoundEffectsEnabled(false);
         return t;
@@ -2603,6 +2606,8 @@ public class FeitieIME extends InputMethodService {
                 vibrator.vibrate(VibrationEffect.createOneShot(6 + vibStrength / 6, VibrationEffect.DEFAULT_AMPLITUDE));
         } catch (Exception ignored) { }
     }
+
+    private int halfGap() { return Math.round(dp(keyGap) / 2f); }
 
     private int dp(float v) {
         return Math.round(TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_DIP, v, getResources().getDisplayMetrics()));

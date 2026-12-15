@@ -469,6 +469,13 @@ public class SettingsActivity extends Activity {
         View pg = page("外观与手感", true, o);
         LinearLayout body = o[0];
 
+        final KbPreview prev = new KbPreview(this);
+        LinearLayout pvc = card();
+        pvc.setPadding(dp(10), dp(10), dp(10), dp(10));
+        pvc.addView(prev, new LinearLayout.LayoutParams(-1, -2));
+        body.addView(pvc);
+        final Runnable live = () -> { prev.requestLayout(); prev.invalidate(); };
+
         body.addView(section("主题"));
         LinearLayout grid = vcol();
         String cur = sp.getString("theme", "auto");
@@ -499,15 +506,17 @@ public class SettingsActivity extends Activity {
                 try { KbTheme.render(this, sp.getInt("bgBlur", 2)); sp.edit().putLong("bgAt", System.currentTimeMillis()).apply(); } catch (Exception ignored) { }
                 main.post(() -> setPage(this::lookPage, false));
             }).start()));
-            c.addView(slider("按键透明度（越小越透）", "keyAlpha", 75, 30, 100, "%", null));
+            c.addView(slider("按键透明度（越小越透）", "keyAlpha", 75, 30, 100, "%", null, live));
         }
         body.addView(c);
 
         body.addView(section("手感"));
         LinearLayout c2 = card();
         pad(c2);
-        c2.addView(slider("按键高度", "keyH", 48, 36, 64, "dp", null));
-        c2.addView(slider("按键字体大小", "fontPct", 100, 80, 140, "%", null));
+        c2.addView(slider("按键高度", "keyH", 48, 36, 64, "dp", null, live));
+        c2.addView(slider("按键间距（越小按键越宽）", "keyGap", 6, 0, 8, "dp", null, live));
+        c2.addView(slider("键盘两边留白", "sidePad", 4, 0, 12, "dp", null, live));
+        c2.addView(slider("按键字体大小", "fontPct", 100, 80, 140, "%", null, live));
         c2.addView(slider("候选字大小", "candSize", 17, 12, 26, "", null));
         c2.addView(slider("震动强度（0 = 关）", "vib", 30, 0, 100, "", null));
         c2.addView(button("试一下震动", false, v -> {
@@ -1004,6 +1013,104 @@ public class SettingsActivity extends Activity {
     }
 
     // =================================================================
+    // 键盘预览：照现在的主题、高度、间距、留白画一个小键盘（拉滑杆马上变）
+    // =================================================================
+
+    private final class KbPreview extends View {
+        private final android.graphics.Paint p = new android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG);
+        private final android.graphics.RectF r = new android.graphics.RectF();
+        private android.graphics.Bitmap bg;
+
+        KbPreview(Context c) {
+            super(c);
+            if (KbTheme.hasBg(c, sp)) bg = BitmapFactory.decodeFile(KbTheme.bgFile(c).getPath());
+        }
+
+        private float screenW() { return getResources().getDisplayMetrics().widthPixels; }
+
+        private int keyH() { return sp.getInt("keyH", 48); }
+
+        private float heightDp() {
+            float h = 2 + 6 + 4 * (keyH() + 8);
+            if (sp.getBoolean("numRow", false)) h += Math.max(24, keyH() * sp.getInt("numRowPct", 70) / 100) + 6;
+            return h;
+        }
+
+        @Override protected void onMeasure(int ws, int hs) {
+            int w = MeasureSpec.getSize(ws);
+            float s = w / screenW();
+            setMeasuredDimension(w, Math.round(dp(heightDp()) * s));
+        }
+
+        @Override protected void onDraw(android.graphics.Canvas c) {
+            float s = getWidth() / screenW();                       // 手机真实大小 → 预览大小
+            KbTheme t = KbTheme.current(getContext(), sp);
+            boolean img = bg != null && KbTheme.hasBg(getContext(), sp);
+            int a = Math.max(30, Math.min(100, sp.getInt("keyAlpha", 75)));
+            int key = img ? KbTheme.alpha(t.key, a) : t.key, func = img ? KbTheme.alpha(t.func, Math.min(100, a + 8)) : t.func;
+            float rad = dp(14) * s;
+            r.set(0, 0, getWidth(), getHeight());
+            c.save();
+            android.graphics.Path clip = new android.graphics.Path();
+            clip.addRoundRect(r, rad, rad, android.graphics.Path.Direction.CW);
+            c.clipPath(clip);
+            p.setColor(t.bg);
+            c.drawRect(r, p);
+            if (img) {
+                float k = Math.max(getWidth() / (float) bg.getWidth(), getHeight() / (float) bg.getHeight());
+                float bw = bg.getWidth() * k, bh = bg.getHeight() * k;
+                c.drawBitmap(bg, null, new android.graphics.RectF((getWidth() - bw) / 2, (getHeight() - bh) / 2, (getWidth() + bw) / 2, (getHeight() + bh) / 2), p);
+            }
+            float side = dp(sp.getInt("sidePad", 4)) * s, half = dp(sp.getInt("keyGap", 6)) / 2f * s;
+            float kh = dp(keyH()) * s, vm = dp(4) * s;
+            float y = dp(2) * s;
+            float fs = TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_SP, 21 * sp.getInt("fontPct", 100) / 100f, getResources().getDisplayMetrics()) * s;
+            if (sp.getBoolean("numRow", false)) {
+                float nh = dp(Math.max(24, keyH() * sp.getInt("numRowPct", 70) / 100)) * s;
+                y += dp(3) * s;
+                drawRow(c, y, nh, side, half, new float[]{1, 1, 1, 1, 1, 1, 1, 1, 1, 1}, "1234567890", key, func, t, fs * 0.75f);
+                y += nh + dp(3) * s;
+            }
+            y += vm;
+            drawRow(c, y, kh, side, half, new float[]{1, 1, 1, 1, 1, 1, 1, 1, 1, 1}, "qwertyuiop", key, func, t, fs);
+            y += kh + 2 * vm;
+            drawRow(c, y, kh, side, half, new float[]{-0.3f, 1, 1, 1, 1, 1, 1, 1, 1, 1, -0.3f}, " asdfghjkl ", key, func, t, fs);
+            y += kh + 2 * vm;
+            drawRow(c, y, kh, side, half, new float[]{1.5f, 1, 1, 1, 1, 1, 1, 1, 1.5f}, "⇧zxcvbnm⌫", key, func, t, fs);
+            y += kh + 2 * vm;
+            drawRow(c, y, kh, side, half, new float[]{1.4f, 1, 4.5f, 1, 1.1f, 1.5f}, "#,␣.中⏎", key, func, t, fs * 0.8f);
+            c.restore();
+        }
+
+        /** 负的权重 = 空位（第二排左右缩进） */
+        private void drawRow(android.graphics.Canvas c, float y, float h, float side, float half, float[] w,
+                             String labels, int key, int func, KbTheme t, float fs) {
+            float total = 0;
+            for (float x : w) total += Math.abs(x);
+            float unit = (getWidth() - 2 * side) / total, x = side;
+            float rad = dp(7) * getWidth() / screenW();
+            p.setTextAlign(android.graphics.Paint.Align.CENTER);
+            p.setTextSize(fs);
+            for (int i = 0; i < w.length; i++) {
+                float kw = Math.abs(w[i]) * unit;
+                if (w[i] > 0) {
+                    boolean fn = Math.abs(w[i]) != 1f && i != 2 || "⇧⌫#中".indexOf(labels.charAt(i)) >= 0;
+                    boolean ent = labels.charAt(i) == '⏎';
+                    p.setColor(ent ? t.acc : fn ? func : key);
+                    r.set(x + half, y, x + kw - half, y + h);
+                    c.drawRoundRect(r, rad, rad, p);
+                    char ch = labels.charAt(i);
+                    if (ch != '␣' && ch != ' ') {
+                        p.setColor(ent ? t.onAcc : t.text);
+                        c.drawText(String.valueOf(ch), r.centerX(), r.centerY() + fs * 0.35f, p);
+                    }
+                }
+                x += kw;
+            }
+        }
+    }
+
+    // =================================================================
     // 画面小零件
     // =================================================================
 
@@ -1133,6 +1240,11 @@ public class SettingsActivity extends Activity {
     }
 
     private LinearLayout slider(final String name, final String key, int def, final int min, int max, final String unit, final Runnable onStop) {
+        return slider(name, key, def, min, max, unit, onStop, null);
+    }
+
+    private LinearLayout slider(final String name, final String key, int def, final int min, int max, final String unit,
+                                final Runnable onStop, final Runnable onChange) {
         LinearLayout l = vcol();
         l.setPadding(0, dp(8), 0, dp(4));
         final TextView t = text(name + "：" + sp.getInt(key, def) + unit, 15, cInk);
@@ -1146,6 +1258,7 @@ public class SettingsActivity extends Activity {
             @Override public void onProgressChanged(SeekBar s, int p, boolean u) {
                 sp.edit().putInt(key, p + min).apply();
                 t.setText(name + "：" + (p + min) + unit);
+                if (onChange != null) onChange.run();
             }
             @Override public void onStartTrackingTouch(SeekBar s) { }
             @Override public void onStopTrackingTouch(SeekBar s) { if (onStop != null) onStop.run(); }
