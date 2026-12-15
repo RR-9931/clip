@@ -105,7 +105,8 @@ public class FeitieIME extends InputMethodService {
     private String builtSig = "";
     private boolean numRow = false, popupOn = true;
     private int numRowPct = 70, candSize = 17;
-    private int keyGap = 6, sidePad = 4;     // 按键之间的缝、键盘两边留白（dp）
+    private int keyGap = 6, sidePad = 4;
+    private int keyH26 = 48, keyH9 = 48;     // 26 键 / 9 键各自的按键高度     // 按键之间的缝、键盘两边留白（dp）
     private String[] calc = null;            // 光标前的算式 {算式, 答案, 有没有=}
     private String calcDismissed = "";
     private int symCat = 0;
@@ -355,7 +356,9 @@ public class FeitieIME extends InputMethodService {
     }
 
     private void readSettings() {
-        keyH = Math.max(34, Math.min(70, sp.getInt("keyH", 48)));
+        keyH26 = Math.max(30, Math.min(70, sp.getInt("keyH", 48)));
+        keyH9 = Math.max(30, Math.min(80, sp.getInt("keyH9", keyH26)));
+        keyH = useT9() ? keyH9 : keyH26;
         fontPct = Math.max(70, Math.min(150, sp.getInt("fontPct", 100)));
         vibStrength = Math.max(0, Math.min(100, sp.getInt("vib", 30)));
         t9 = "9".equals(sp.getString("layout", "26"));
@@ -379,7 +382,7 @@ public class FeitieIME extends InputMethodService {
 
     private String settingsSig() {
         return sp.getString("theme", "auto") + "|" + KbTheme.hasBg(this, sp) + "|" + sp.getInt("keyAlpha", 75) + "|"
-                + sp.getLong("bgAt", 0) + "|" + keyH + "|" + fontPct + "|" + numRow + "|" + numRowPct + "|" + candSize + "|" + keyGap + "|" + sidePad + "|"
+                + sp.getLong("bgAt", 0) + "|" + keyH + "|" + fontPct + "|" + numRow + "|" + numRowPct + "|" + candSize + "|" + keyGap + "|" + sidePad + "|" + keyH9 + "|"
                 + (getResources().getConfiguration().uiMode & Configuration.UI_MODE_NIGHT_MASK);
     }
 
@@ -851,6 +854,7 @@ public class FeitieIME extends InputMethodService {
 
     private void renderPanel() {
         if (panelBox == null) return;
+        keyH = useT9() ? keyH9 : keyH26;   // 9 键 / 26 键各用自己的高度
         panelBox.removeAllViews();
         int h = panelHeight();
         if (panelBox.getLayoutParams() != null && panelBox.getLayoutParams().height != h) {
