@@ -513,8 +513,9 @@ public class SettingsActivity extends Activity {
         body.addView(section("手感"));
         LinearLayout c2 = card();
         pad(c2);
-        c2.addView(slider("按键高度", "keyH", 48, 36, 64, "dp", null, live));
-        c2.addView(slider("按键间距（越小按键越宽）", "keyGap", 6, 0, 8, "dp", null, live));
+        c2.addView(slider("26 键按键高度", "keyH", 48, 32, 64, "dp", null, () -> { prev.nine = false; live.run(); }));
+        c2.addView(slider("9 键按键高度", "keyH9", sp.getInt("keyH", 48), 32, 80, "dp", null, () -> { prev.nine = true; live.run(); }));
+        c2.addView(slider("按键间距（越小按键越宽）", "keyGap", 6, 0, 8, "dp", null, () -> { prev.nine = false; live.run(); }));
         c2.addView(slider("键盘两边留白", "sidePad", 4, 0, 12, "dp", null, live));
         c2.addView(slider("按键字体大小", "fontPct", 100, 80, 140, "%", null, live));
         c2.addView(slider("候选字大小", "candSize", 17, 12, 26, "", null));
@@ -1020,6 +1021,7 @@ public class SettingsActivity extends Activity {
         private final android.graphics.Paint p = new android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG);
         private final android.graphics.RectF r = new android.graphics.RectF();
         private android.graphics.Bitmap bg;
+        boolean nine = "9".equals(sp.getString("layout", "26"));
 
         KbPreview(Context c) {
             super(c);
@@ -1028,11 +1030,11 @@ public class SettingsActivity extends Activity {
 
         private float screenW() { return getResources().getDisplayMetrics().widthPixels; }
 
-        private int keyH() { return sp.getInt("keyH", 48); }
+        private int keyH() { return nine ? sp.getInt("keyH9", sp.getInt("keyH", 48)) : sp.getInt("keyH", 48); }
 
         private float heightDp() {
             float h = 2 + 6 + 4 * (keyH() + 8);
-            if (sp.getBoolean("numRow", false)) h += Math.max(24, keyH() * sp.getInt("numRowPct", 70) / 100) + 6;
+            if (!nine && sp.getBoolean("numRow", false)) h += Math.max(24, keyH() * sp.getInt("numRowPct", 70) / 100) + 6;
             return h;
         }
 
@@ -1065,6 +1067,44 @@ public class SettingsActivity extends Activity {
             float kh = dp(keyH()) * s, vm = dp(4) * s;
             float y = dp(2) * s;
             float fs = TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_SP, 21 * sp.getInt("fontPct", 100) / 100f, getResources().getDisplayMetrics()) * s;
+            if (nine) {
+                y += vm;
+                float bw = (getWidth() - 2 * side) / 5.3f;          // 左栏 0.8 + 中间 3.4 + 右栏 1.1
+                // 左栏（标点）
+                p.setColor(func);
+                r.set(side + half, y, side + 0.8f * bw - half, y + 3 * kh + 4 * vm);
+                c.drawRoundRect(r, dp(7) * s, dp(7) * s, p);
+                p.setColor(t.text);
+                p.setTextAlign(android.graphics.Paint.Align.CENTER);
+                p.setTextSize(fs * 0.8f);
+                String[] pu = {"，", "。", "？", "！"};
+                for (int i = 0; i < 4; i++) c.drawText(pu[i], r.centerX(), y + (i + 0.7f) * (r.height() / 4f), p);
+                String[] lab = {"分词", "ABC", "DEF", "GHI", "JKL", "MNO", "PQRS", "TUV", "WXYZ"};
+                String[] rt = {"⌫", "重输", "全键"};
+                for (int row = 0; row < 3; row++) {
+                    float yy = y + row * (kh + 2 * vm);
+                    for (int k = 0; k < 3; k++) {
+                        float x0 = side + 0.8f * bw + k * (3.4f * bw / 3f);
+                        p.setColor(key);
+                        r.set(x0 + half, yy, x0 + 3.4f * bw / 3f - half, yy + kh);
+                        c.drawRoundRect(r, dp(7) * s, dp(7) * s, p);
+                        p.setColor(t.text);
+                        p.setTextSize(fs * 0.7f);
+                        c.drawText(lab[row * 3 + k], r.centerX(), r.centerY() + fs * 0.25f, p);
+                    }
+                    float x1 = side + 4.2f * bw;
+                    p.setColor(func);
+                    r.set(x1 + half, yy, x1 + 1.1f * bw - half, yy + kh);
+                    c.drawRoundRect(r, dp(7) * s, dp(7) * s, p);
+                    p.setColor(t.text);
+                    p.setTextSize(fs * 0.6f);
+                    c.drawText(rt[row], r.centerX(), r.centerY() + fs * 0.22f, p);
+                }
+                y += 3 * (kh + 2 * vm);
+                drawRow(c, y, kh, side, half, new float[]{1.3f, 4f, 1.1f, 1.4f}, "#␣中⏎", key, func, t, fs * 0.8f);
+                c.restore();
+                return;
+            }
             if (sp.getBoolean("numRow", false)) {
                 float nh = dp(Math.max(24, keyH() * sp.getInt("numRowPct", 70) / 100)) * s;
                 y += dp(3) * s;
@@ -1094,7 +1134,7 @@ public class SettingsActivity extends Activity {
             for (int i = 0; i < w.length; i++) {
                 float kw = Math.abs(w[i]) * unit;
                 if (w[i] > 0) {
-                    boolean fn = Math.abs(w[i]) != 1f && i != 2 || "⇧⌫#中".indexOf(labels.charAt(i)) >= 0;
+                    boolean fn = labels.charAt(i) != '␣' && (Math.abs(w[i]) != 1f || "⇧⌫#中".indexOf(labels.charAt(i)) >= 0);
                     boolean ent = labels.charAt(i) == '⏎';
                     p.setColor(ent ? t.acc : fn ? func : key);
                     r.set(x + half, y, x + kw - half, y + h);
