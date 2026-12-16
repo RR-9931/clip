@@ -56,8 +56,13 @@ public final class PinyinEngine {
     // 用户的：选过几次 / 自己造的词
     private final HashMap<String, Integer> userCount = new HashMap<>();
     private final HashMap<String, ArrayList<String[]>> userPhrases = new HashMap<>();
+    // 下一个词：前一个词 → {「下一个词\t拼音」→ 次数}
+    private final HashMap<String, HashMap<String, Integer>> nextMap = new HashMap<>();
+    private int nextN = 0;
     private boolean dirty = false;
     private volatile boolean loaded = false;
+    /** 拼音打错自动纠正（设定可关） */
+    public volatile boolean fixTypos = true;
 
     public boolean isLoaded() { return loaded; }
 
@@ -164,6 +169,8 @@ public final class PinyinEngine {
                     try { userCount.put(p[1] + "\t" + p[2], Integer.parseInt(p[3])); } catch (NumberFormatException ignored) { }
                 } else if (p.length == 3 && p[0].equals("p")) {
                     addUserPhrase(p[1], p[2]);
+                } else if (p.length == 5 && p[0].equals("n")) {
+                    try { putNext(p[1], p[2] + "\t" + p[3], Integer.parseInt(p[4]), false); } catch (NumberFormatException ignored) { }
                 }
             }
         } catch (IOException ignored) { }
@@ -177,6 +184,7 @@ public final class PinyinEngine {
                 for (String[] p : l) w.write("p\t" + p[0] + "\t" + p[1] + "\n");
             for (Map.Entry<String, Integer> e : userCount.entrySet())
                 w.write("c\t" + e.getKey() + "\t" + e.getValue() + "\n");
+            w.write(nextLines());
         } catch (IOException e) {
             return;
         }
@@ -224,6 +232,129 @@ public final class PinyinEngine {
     public synchronized int count(String word, String py) {
         Integer c = userCount.get(word + "\t" + py);
         return c == null ? 0 : c;
+    }
+
+    // ---------------- 下一个词联想 ----------------
+
+    /** maxOnly = 合并云端：次数取大的；不然直接设定 */
+    private boolean putNext(String prev, String nextKey, int v, boolean maxOnly) {
+        if (prev.isEmpty() || prev.length() > 8) return false;
+        HashMap<String, Integer> m = nextMap.get(prev);
+        if (m == null) { m = new HashMap<>(); nextMap.put(prev, m); }
+        Integer o = m.get(nextKey);
+        if (maxOnly && o != null && o >= v) return false;
+        if (o == null) nextN++;
+        m.put(nextKey, v);
+        return true;
+    }
+
+    private String nextLines() {
+        StringBuilder b = new StringBuilder();
+        for (Map.Entry<String, HashMap<String, Integer>> e : nextMap.entrySet())
+            for (Map.Entry<String, Integer> x : e.getValue().entrySet())
+                b.append("n\t").append(e.getKey()).append('\t').append(x.getKey()).append('\t').append(x.getValue()).append('\n');
+        return b.toString();
+    }
+
+    /** 打了 prev 之后接着打 next → 记一次 */
+    public synchronized void learnNext(String prev, String next, String nextPy) {
+        if (prev == null || next == null || prev.isEmpty() || next.isEmpty() || next.length() > 8 || nextPy == null) return;
+        String k = next + "\t" + nextPy;
+        HashMap<String, Integer> m = nextMap.get(prev);
+        Integer o = m == null ? null : m.get(k);
+        putNext(prev, k, o == null ? 1 : o + 1, false);
+        if (nextN > 20000) {   // 太多了 → 删掉只出现过一次的
+            nextN = 0;
+            for (HashMap<String, Integer> mm : nextMap.values()) { mm.values().removeIf(v -> v <= 1); nextN += mm.size(); }
+            nextMap.values().removeIf(HashMap::isEmpty);
+        }
+        dirty = true;
+    }
+
+    /**
+     * 打完 prev（拼音 py）之后，下一个可能打什么。
+     * ① 自己以前接过的（最优先）② 词库里以 prev 开头的词，后面那截，例如 我们 → 一起、的、是。
+     */
+    public synchronized List<Cand> predict(String prev, String py, int max) {
+        ArrayList<Cand> out = new ArrayList<>();
+        if (!loaded || prev == null || prev.isEmpty()) return out;
+        HashMap<String, Cand> best = new HashMap<>();
+        HashMap<String, Integer> m = nextMap.get(prev);
+        if (m != null) for (Map.Entry<String, Integer> e : m.entrySet()) {
+            int t = e.getKey().indexOf('\t');
+            String w = e.getKey().substring(0, t);
+            offer(best, new Cand(w, e.getKey().substring(t + 1), 0, true, 100 + e.getValue()));
+        }
+        if (py != null && !py.isEmpty() && prev.codePointCount(0, prev.length()) <= 3) {
+            String[] ps = py.split(" ");
+            if (ps.length == prev.codePointCount(0, prev.length())) {
+                String ab = abbr(ps), head = py + " ";
+                ArrayList<String> keys = new ArrayList<>();
+                for (char x = 'a'; x <= 'z'; x++) {
+                    keys.add(ab + x);
+                    if (ps.length <= 2) for (char y = 'a'; y <= 'z'; y++) keys.add(ab + x + y);
+                }
+                for (String k : keys) {
+                    Group g = groups.get(k);
+                    if (g != null) {
+                        int got = 0;
+                        for (int i = 0; i < g.w.length && got < 6; i++) {
+                            if (!g.w[i].startsWith(prev) || !g.py[i].startsWith(head)) continue;
+                            got++;
+                            String suf = g.w[i].substring(prev.length());
+                            double sc = score(g.wt[i], count(g.w[i], g.py[i])) - (k.length() - ab.length() - 1) * 1.5;
+                            offer(best, new Cand(suf, g.py[i].substring(head.length()), 0, true, sc));
+                        }
+                    }
+                    ArrayList<String[]> up = userPhrases.get(k);
+                    if (up != null) for (String[] p : up)
+                        if (p[0].startsWith(prev) && p[1].startsWith(head))
+                            offer(best, new Cand(p[0].substring(prev.length()), p[1].substring(head.length()), 0, true, score(2000, count(p[0], p[1])) + 2));
+                }
+            }
+        }
+        out.addAll(best.values());
+        Collections.sort(out, (a, b) -> Double.compare(b.score, a.score));
+        return out.size() > max ? new ArrayList<>(out.subList(0, max)) : out;
+    }
+
+    // ---------------- 拼音纠错 ----------------
+
+    /** 最少几个完整音节可以切完整串（切不完回传 -1） */
+    private int cleanSylls(String s) {
+        int n = s.length();
+        int[] d = new int[n + 1];
+        Arrays.fill(d, Integer.MAX_VALUE);
+        d[0] = 0;
+        for (int i = 0; i < n; i++) {
+            if (d[i] == Integer.MAX_VALUE) continue;
+            for (int L = 1; L <= 6 && i + L <= n; L++)
+                if (syll.contains(s.substring(i, i + L)) && d[i] + 1 < d[i + L]) d[i + L] = d[i] + 1;
+        }
+        return d[n] == Integer.MAX_VALUE ? -1 : d[n];
+    }
+
+    /** 打错的拼音（两个字母顺序反了、多按了一下）→ 改好的那串；没得改回传 null */
+    public synchronized String fix(String input) {
+        if (!loaded || input == null) return null;
+        String s = input.toLowerCase();
+        if (s.length() < 3 || s.indexOf('\'') >= 0) return null;
+        for (int i = 0; i < s.length(); i++) if (s.charAt(i) < 'a' || s.charAt(i) > 'z') return null;
+        if (cleanSylls(s) > 0) return null;          // 本来就切得完，没打错
+        String best = null;
+        int bn = Integer.MAX_VALUE;
+        for (int i = 0; i + 1 < s.length(); i++) {
+            if (s.charAt(i) == s.charAt(i + 1)) {    // 多按一下：nihhao → nihao
+                String c = s.substring(0, i) + s.substring(i + 1);
+                int n = cleanSylls(c);
+                if (n > 0 && n < bn) { bn = n; best = c; }
+                continue;
+            }
+            String c = s.substring(0, i) + s.charAt(i + 1) + s.charAt(i) + s.substring(i + 2);   // 顺序反了：nihoa → nihao
+            int n = cleanSylls(c);
+            if (n > 0 && n < bn) { bn = n; best = c; }
+        }
+        return best;
     }
 
     // ---------------- 查询 ----------------
@@ -318,6 +449,27 @@ public final class PinyinEngine {
     }
 
     public synchronized List<Cand> query(String input, int max) {
+        List<Cand> res = query0(input, max);
+        if (!fixTypos) return res;
+        String f = fix(input);
+        if (f == null) return res;
+        // 改好的那串能整串对上的词，排到最前面（只拿整串对上的，所以等于吃掉整个输入）
+        ArrayList<Cand> out = new ArrayList<>();
+        for (Cand c : query0(f, 6)) {
+            if (c.consumed < f.length() || !c.exact) continue;
+            out.add(new Cand(c.word, c.py, input.length(), true, c.score));
+            if (out.size() >= 3) break;
+        }
+        if (out.isEmpty()) return res;
+        for (Cand c : res) {
+            boolean dup = false;
+            for (Cand o : out) if (o.word.equals(c.word)) { dup = true; break; }
+            if (!dup) out.add(c);
+        }
+        return out.size() > max ? new ArrayList<>(out.subList(0, max)) : out;
+    }
+
+    private List<Cand> query0(String input, int max) {
         ArrayList<Cand> res = new ArrayList<>();
         if (!loaded || input == null || input.isEmpty()) return res;
         input = input.toLowerCase();
@@ -527,6 +679,7 @@ public final class PinyinEngine {
             for (String[] p : l) b.append("p\t").append(p[0]).append('\t').append(p[1]).append('\n');
         for (Map.Entry<String, Integer> e : userCount.entrySet())
             b.append("c\t").append(e.getKey()).append('\t').append(e.getValue()).append('\n');
+        b.append(nextLines());
         return b.toString();
     }
 
@@ -542,6 +695,9 @@ public final class PinyinEngine {
                     Integer o = userCount.get(k);
                     if (o == null || o < v) { userCount.put(k, v); changed = true; }
                 } catch (NumberFormatException ignored) { }
+            } else if (p.length == 5 && p[0].equals("n")) {
+                try { if (putNext(p[1], p[2] + "\t" + p[3], Integer.parseInt(p[4]), true)) changed = true; }
+                catch (NumberFormatException ignored) { }
             } else if (p.length == 3 && p[0].equals("p")) {
                 int before = userPhrases.size();
                 ArrayList<String[]> l = userPhrases.get(abbr(p[2].split(" ")));
