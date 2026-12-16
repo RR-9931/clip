@@ -645,6 +645,10 @@ public class SettingsActivity extends Activity {
         LinearLayout body = o[0];
         body.addView(section("中文"));
         LinearLayout c = card();
+        c.addView(switchRow("下一个词联想", "打完一个词，候选条先放接下来可能打的（例如 我们 → 一起、去）；越用越准", "predict", true));
+        c.addView(divider());
+        c.addView(switchRow("拼音打错自动纠正", "字母顺序打反、多按一下也找得到：nihoa → 你好、zhognguo → 中国", "pyFix", true));
+        c.addView(divider());
         c.addView(switchRow("繁体输出", "打出来直接是繁体（候选也显示繁体）", "trad", false));
         body.addView(c);
         body.addView(section("英文"));
@@ -748,6 +752,32 @@ public class SettingsActivity extends Activity {
         final EditText val = input("内容，例如你的地址（可以换行）", false);
         c2.addView(code);
         c2.addView(val);
+        // 变量：点一下插进内容里，打出来的时候会换成当下的值
+        TextView vh = text("点一下插入变量（打出来时会自动换成当下的值）：", 13, cInk2);
+        vh.setPadding(0, dp(10), 0, dp(4));
+        c2.addView(vh);
+        android.widget.HorizontalScrollView vs = new android.widget.HorizontalScrollView(this);
+        vs.setHorizontalScrollBarEnabled(false);
+        LinearLayout vr = hrow();
+        vs.addView(vr);
+        for (final String[] var : new String[][]{{"{日期}", "2026年12月16日"}, {"{date}", "2026-12-16"}, {"{时间}", "09:30"},
+                {"{星期}", "星期三"}, {"{明天}", "明天的日期"}, {"{剪贴板}", "手机剪贴板里的字"}, {"{光标}", "打完光标停在这里"}}) {
+            TextView ch = text(var[0], 14, cAcc);
+            ch.setPadding(dp(12), dp(7), dp(12), dp(7));
+            ch.setBackground(ripple(KbTheme.alpha(cAcc, 12), dp(14)));
+            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(-2, -2);
+            lp.setMargins(0, 0, dp(6), 0);
+            ch.setOnClickListener(v -> {
+                int st = Math.max(0, val.getSelectionStart());
+                val.getText().insert(st, var[0]);
+                toast(var[0] + " → " + var[1]);
+            });
+            vr.addView(ch, lp);
+        }
+        c2.addView(vs);
+        TextView ex = text("例如：rq = 今天是{日期}{星期}　·　qm = Hi {光标}，谢谢！", 12, cInk2);
+        ex.setPadding(0, dp(6), 0, 0);
+        c2.addView(ex);
         c2.addView(button("加进去", true, v -> {
             String cd = code.getText().toString().trim().toLowerCase();
             String vv = val.getText().toString();
@@ -984,6 +1014,22 @@ public class SettingsActivity extends Activity {
             TextView meta = text(devIcon(it.device) + " " + it.device + (mine ? " · 这台" : "") + " · " + ago(it.createdAt), 12, cInk2);
             meta.setPadding(0, dp(6), 0, 0);
             c.addView(meta);
+            if (it.isText()) {
+                List<Smart.Act> acts = Smart.detect(it.content);
+                if (!acts.isEmpty()) {
+                    LinearLayout ar = hrow();
+                    for (final Smart.Act sa : acts) {
+                        TextView ab = text(sa.label, 13, cAcc);
+                        ab.setPadding(dp(12), dp(6), dp(12), dp(6));
+                        ab.setBackground(ripple(KbTheme.alpha(cAcc, 12), dp(14)));
+                        LinearLayout.LayoutParams alp = new LinearLayout.LayoutParams(-2, -2);
+                        alp.setMargins(0, dp(8), dp(6), 0);
+                        ab.setOnClickListener(v -> Smart.run(this, sa));
+                        ar.addView(ab, alp);
+                    }
+                    c.addView(ar);
+                }
+            }
             c.setBackground(ripple(cCard, dp(22)));
             c.setOnClickListener(v -> copyItem(it));
             c.setOnLongClickListener(v -> { itemMenu(it); return true; });
