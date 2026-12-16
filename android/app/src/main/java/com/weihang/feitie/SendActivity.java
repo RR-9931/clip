@@ -39,8 +39,16 @@ public class SendActivity extends Activity {
         }
         if (Intent.ACTION_PROCESS_TEXT.equals(a)) {
             send(i.getCharSequenceExtra(Intent.EXTRA_PROCESS_TEXT));
+        } else if (Intent.ACTION_SEND_MULTIPLE.equals(a)) {
+            java.util.ArrayList<Uri> l = i.getParcelableArrayListExtra(Intent.EXTRA_STREAM);
+            sendFiles(l == null ? new java.util.ArrayList<>() : l);
         } else if (Intent.ACTION_SEND.equals(a) && i.getType() != null && i.getType().startsWith("image/")) {
             sendImage((Uri) i.getParcelableExtra(Intent.EXTRA_STREAM));
+        } else if (Intent.ACTION_SEND.equals(a) && i.getParcelableExtra(Intent.EXTRA_STREAM) != null
+                && (i.getStringExtra(Intent.EXTRA_TEXT) == null || !"text/plain".equals(i.getType()))) {
+            java.util.ArrayList<Uri> l = new java.util.ArrayList<>();
+            l.add((Uri) i.getParcelableExtra(Intent.EXTRA_STREAM));
+            sendFiles(l);
         } else if (Intent.ACTION_SEND.equals(a)) {
             String sub = i.getStringExtra(Intent.EXTRA_SUBJECT);
             String txt = i.getStringExtra(Intent.EXTRA_TEXT);
@@ -112,6 +120,28 @@ public class SendActivity extends Activity {
         }).start();
     }
 
+    /** 分享进来的文件：先在这里读完（读的权限跟着这个画面），再关画面，背景慢慢传 */
+    private void sendFiles(final List<Uri> us) {
+        started = true;
+        if (us.isEmpty()) { toast("没收到文件"); finish(); return; }
+        toast(us.size() == 1 ? "文件准备上传…" : us.size() + " 个文件准备上传…");
+        new Thread(() -> {
+            java.util.ArrayList<Object[]> ok = new java.util.ArrayList<>();
+            String err = null;
+            for (Uri u : us) {
+                if (ok.size() >= 10) { err = "一次最多 10 个"; break; }
+                try { ok.add(Files.read(this, u)); }
+                catch (Throwable e) { err = e instanceof OutOfMemoryError ? "文件太大，读不下" : e.getMessage(); }
+            }
+            final String e2 = err;
+            runOnUiThread(() -> {
+                if (e2 != null) toast("✗ " + e2);
+                if (!ok.isEmpty()) Files.uploadAll(this, ok, null);
+                finish();
+            });
+        }).start();
+    }
+
     private void get() {
         started = true;
         new Thread(() -> {
@@ -119,7 +149,10 @@ public class SendActivity extends Activity {
             try {
                 List<Cloud.Item> l = cloud.pull(0, 1);
                 if (l.isEmpty()) msg = "云端是空的";
-                else if (l.get(0).isImage()) {
+                else if (l.get(0).isFile()) {
+                    Files.download(this, l.get(0), true, null);
+                    msg = "⬇ 下载文件中：" + l.get(0).fileName();
+                } else if (l.get(0).isImage()) {
                     Object[] r = cloud.blob(l.get(0).id);
                     String mime = (String) r[0];
                     java.io.File f = Img.shareFile(this, "img" + l.get(0).id + "." + Img.ext(mime), (byte[]) r[1]);

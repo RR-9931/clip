@@ -63,6 +63,20 @@ final class Dict {
 
     static EnglishDict peekEn() { return EN; }
 
+    private static S2T ST;
+
+    /** 简 → 繁（背景线程叫，第一次要载 1MB 字典） */
+    static synchronized S2T s2t(Context c) {
+        if (ST == null) {
+            S2T t = new S2T();
+            try (Reader r = new InputStreamReader(c.getAssets().open("s2t.txt"), StandardCharsets.UTF_8)) { t.load(r); } catch (Exception ignored) { }
+            ST = t;
+        }
+        return ST;
+    }
+
+    static S2T peekS2T() { return ST; }
+
     static void save(Context c) {
         PinyinEngine e = E;
         if (e != null) e.saveUser(userFile(c));

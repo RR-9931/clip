@@ -1,12 +1,14 @@
 # 飞贴 · Windows 自动同步 + Ctrl+Shift+V 云剪贴板
 # 电脑 copy → 自动飞去云端；手机/iPad copy 的 → 自动进电脑剪贴板，直接 Ctrl+V。
 # 图片也会飞：电脑截图/copy 图片 → 手机；手机的图片 → 电脑剪贴板（也存在 图片\飞贴 文件夹）。
+# 文件也会飞：手机/iPad 发来的文件自动存到 下载\飞贴，而且放进剪贴板，去文件夹或 WhatsApp 按 Ctrl+V 就贴上。
+#   电脑要发文件：在文件夹 Ctrl+C 文件 → Ctrl+Shift+V → 按 C（或按 F 自己选文件）。最多 20MB。
 # Ctrl+Shift+V → 跳出最近 15 条云剪贴板，点一条（或按 1-9 / ↑↓ Enter）直接贴进正在打字的地方。
 # 只用 Python 自带的东西，不用 pip。用 pythonw 跑就没有黑窗口。
 # 开机自动跑：Win+R → 输入 shell:startup → 把这个文件放进去。
 # 纪录在 %APPDATA%\feitie\log.txt
 
-VERSION = "3.0"            # log 里会写这个版本号
+VERSION = "3.2"            # log 里会写这个版本号
 PAIR = "__PAIR__"          # 网页「设定」里下载的版本会自动填好
 DEVICE = "__DEV__"         # 这台电脑在列表里显示的名字
 
@@ -22,6 +24,9 @@ LOG_DIR = os.path.join(os.environ.get("APPDATA") or os.path.expanduser("~"), "fe
 os.makedirs(LOG_DIR, exist_ok=True)
 LOG = os.path.join(LOG_DIR, "log.txt")
 PIC_DIR = os.path.join(os.path.expanduser("~"), "Pictures", "飞贴")
+DL_DIR = os.path.join(os.path.expanduser("~"), "Downloads", "飞贴")
+FILE_MAX = 20 * 1048576
+CHUNK = 1572864
 
 
 def log(*a):
@@ -140,6 +145,49 @@ class Win:
         finally:
             self.u.CloseClipboard()
 
+    # --- 剪贴板文件（文件夹里 Ctrl+C 的那种） ---
+    CF_HDROP = 15
+
+    def get_files(self):
+        """剪贴板里 copy 的文件 → 路径列表（没有就空的）"""
+        if not self.u.IsClipboardFormatAvailable(self.CF_HDROP) or not self._open():
+            return []
+        try:
+            h = self.u.GetClipboardData(self.CF_HDROP)
+            if not h:
+                return []
+            sh32 = self.ct.WinDLL("shell32")
+            sh32.DragQueryFileW.argtypes = [self.w.HANDLE, self.w.UINT, self.w.LPWSTR, self.w.UINT]
+            sh32.DragQueryFileW.restype = self.w.UINT
+            n = sh32.DragQueryFileW(h, 0xFFFFFFFF, None, 0)
+            out = []
+            for i in range(min(n, 50)):
+                ln = sh32.DragQueryFileW(h, i, None, 0)
+                buf = self.ct.create_unicode_buffer(ln + 1)
+                sh32.DragQueryFileW(h, i, buf, ln + 1)
+                out.append(buf.value)
+            return out
+        finally:
+            self.u.CloseClipboard()
+
+    def set_files(self, paths):
+        """把文件放进剪贴板，去文件夹 / 聊天软件 Ctrl+V 就贴上文件"""
+        data = hdrop_bytes(paths)
+        if not self._open():
+            return False
+        try:
+            self.u.EmptyClipboard()
+            h = self.k.GlobalAlloc(self.GMEM_MOVEABLE, len(data))
+            p = self.k.GlobalLock(h)
+            self.ct.memmove(p, data, len(data))
+            self.k.GlobalUnlock(h)
+            if not self.u.SetClipboardData(self.CF_HDROP, h):
+                self.k.GlobalFree(h)
+                return False
+            return True
+        finally:
+            self.u.CloseClipboard()
+
     # --- 剪贴板图片（用 Windows 自带的 PowerShell） ---
     CF_DIB = 8
 
@@ -240,6 +288,50 @@ class Win:
             return False
 
 
+# ---------- 敏感的东西不自动上传（跟手机键盘同一套规则） ----------
+import re
+_OTP = re.compile(r"\s*\d{4,8}\s*")
+_IC = re.compile(r"\s*\d{6}-?\d{2}-?\d{4}\s*")
+_ACCT = re.compile(r"\s*\d[\d -]{8,22}\d\s*")
+
+
+def sensitive(s):
+    t = (s or "").strip()
+    if not t or len(t) > 80:
+        return None
+    if _OTP.fullmatch(t) and not re.fullmatch(r"(19|20)\d\d", t):
+        return "验证码"
+    if _IC.fullmatch(t):
+        return "IC 号码"
+    if _ACCT.fullmatch(t):
+        d = sum(c.isdigit() for c in t)
+        phone = re.fullmatch(r"(\+?60|0)1\d{8,9}", re.sub(r"[ -]", "", t))
+        if 10 <= d <= 19 and not phone:
+            return "户口 / 卡号"
+    if 8 <= len(t) <= 64 and not any(c.isspace() or ord(c) > 0x7e for c in t):
+        low = t.lower()
+        if "://" in low or low.startswith("www.") or re.fullmatch(r".*\.(com|net|org|my|io|gov|edu)(/.*)?", low):
+            return None
+        if re.fullmatch(r"[^@]+@[^@]+\.[a-z]{2,}", t) or re.fullmatch(r"[a-z]+", t):
+            return None
+        lo = sum(c.islower() for c in t); up = sum(c.isupper() for c in t); dg = sum(c.isdigit() for c in t)
+        strong = sum(1 for c in t if not c.isalnum() and c not in "-_./:")
+        kinds = (lo > 0) + (up > 0) + (dg > 0) + (strong > 0)
+        if strong > 0 and kinds >= 3:
+            return "密码"
+        if len(t) >= 12 and lo >= 2 and up >= 2 and dg >= 2 and strong == 0 and not re.search(r"[a-z]{4,}", t):
+            return "密码"
+    return None
+
+
+def hdrop_bytes(paths):
+    """DROPFILES 结构：pFiles=20, pt=(0,0), fNC=0, fWide=1，后面接 UTF-16 路径，两个 \\0 结尾"""
+    import struct
+    head = struct.pack("<IiiII", 20, 0, 0, 0, 1)
+    body = "".join(os.path.abspath(x) + "\0" for x in paths) + "\0"
+    return head + body.encode("utf-16-le")
+
+
 def kb(n):
     return f"{n / 1048576:.1f}MB" if n >= 1048576 else f"{n // 1024}KB"
 
@@ -283,7 +375,7 @@ class Cloud:
     def __init__(self, url, key, room, device):
         self.url, self.key, self.room, self.device = url, key, room, device
 
-    def rpc(self, fn, body):
+    def rpc(self, fn, body, timeout=10):
         req = urllib.request.Request(self.url + "/rest/v1/rpc/" + fn,
                                      data=json.dumps(body).encode("utf-8"), method="POST")
         req.add_header("Content-Type", "application/json")
@@ -291,7 +383,7 @@ class Cloud:
         if self.key.startswith("eyJ"):
             req.add_header("Authorization", "Bearer " + self.key)
         try:
-            with urllib.request.urlopen(req, timeout=10) as r:
+            with urllib.request.urlopen(req, timeout=timeout) as r:
                 t = r.read().decode("utf-8")
         except urllib.error.HTTPError as e:
             t = e.read().decode("utf-8", "replace")
@@ -317,6 +409,72 @@ class Cloud:
         if not rows:
             raise RuntimeError("图片已经被删掉了")
         return rows[0]["mime"], base64.b64decode(rows[0]["data"])
+
+
+    def push_file(self, path, progress=None):
+        """上传一个文件（≤ 20MB），切成 1.5MB 一块"""
+        size = os.path.getsize(path)
+        name = os.path.basename(path)
+        if size <= 0:
+            raise RuntimeError(name + " 是空的")
+        if size > FILE_MAX:
+            raise RuntimeError(f"{name} 太大了（{kb(size)}），最多 20MB")
+        up = os.urandom(12).hex()
+        n = (size + CHUNK - 1) // CHUNK
+        with open(path, "rb") as f:
+            for i in range(n):
+                if progress:
+                    progress(i, n)
+                b64 = base64.b64encode(f.read(CHUNK)).decode()
+                for tries in range(3):
+                    try:
+                        self.rpc("clip_put_chunk", {"p_key": self.room, "p_up": up, "p_seq": i, "p_data": b64}, timeout=90)
+                        break
+                    except Exception:
+                        if tries == 2:
+                            raise
+                        time.sleep(2 * (tries + 1))
+        import mimetypes
+        mime = mimetypes.guess_type(name)[0] or ""
+        return self.rpc("clip_push_file", {"p_key": self.room, "p_up": up, "p_name": name, "p_mime": mime,
+                                           "p_size": size, "p_n": n, "p_device": self.device})
+
+    def get_file(self, item_id):
+        """下载文件 → (名字, bytes)"""
+        rows = self.rpc("clip_file", {"p_key": self.room, "p_id": item_id}) or []
+        if not rows:
+            raise RuntimeError("文件已经被删掉了")
+        r = rows[0]
+        parts = [base64.b64decode(self.rpc("clip_chunk", {"p_key": self.room, "p_id": item_id, "p_seq": i}, timeout=90))
+                 for i in range(int(r["n"]))]
+        return r["name"], b"".join(parts)
+
+
+def file_label(it):
+    name = (it.get("content") or "").replace("[文件]", "", 1).strip() or "file"
+    return name
+
+
+def save_file(cloud, it):
+    """下载云端文件 → 存到 下载\\飞贴（同名不同内容就加 (2)）。回传路径"""
+    name, data = cloud.get_file(it["id"])
+    name = "".join("_" if ch in '\\/:*?"<>|' else ch for ch in name).strip(" .") or "file"
+    os.makedirs(DL_DIR, exist_ok=True)
+    base, ext = os.path.splitext(name)
+    path = os.path.join(DL_DIR, name)
+    k = 2
+    while os.path.exists(path):
+        try:
+            with open(path, "rb") as f:
+                if f.read() == data:
+                    return path
+        except OSError:
+            pass
+        path = os.path.join(DL_DIR, f"{base} ({k}){ext}")
+        k += 1
+    with open(path, "wb") as f:
+        f.write(data)
+    return path
 
 
 def save_and_set_image(cloud, clip, it):
@@ -375,6 +533,9 @@ def run(cloud, clip, sh, sleep=time.sleep, now=time.monotonic, loops=None):
                         sh.last_text = t
                     else:
                         t = None
+            if t and sensitive(t):
+                log("🔒 看起来是" + sensitive(t) + "，没有上传")
+                t = None
             if t:
                 cloud.push(t)
                 log("↑ 上传", repr(t[:40]))
@@ -397,7 +558,16 @@ def run(cloud, clip, sh, sleep=time.sleep, now=time.monotonic, loops=None):
                     last_id = max(int(x["id"]) for x in got)
                     sh.merge(got)
                     it = got[0]  # 只看最新那条；最新是自己发的就不动剪贴板
-                    if it.get("kind") == "image":
+                    if it.get("kind") == "file":
+                        if it.get("device") != cloud.device:
+                            path = save_file(cloud, it)
+                            with sh.lock:
+                                sh.last_text = None
+                            clip.set_files([path])
+                            with sh.lock:
+                                sh.last_seq = clip.seq()
+                            log("↓ 文件", it.get("device"), path)
+                    elif it.get("kind") == "image":
                         if it.get("device") != cloud.device:
                             with sh.lock:
                                 sh.last_text = None
@@ -455,8 +625,10 @@ THEMES = {
 class Popup:
     W = 440
 
-    def __init__(self, tk, root, sh, device, on_pick, dark=False):
+    def __init__(self, tk, root, sh, device, on_pick, dark=False, on_files=None, clip_files=None):
         self.tk, self.root, self.sh, self.device, self.on_pick = tk, root, sh, device, on_pick
+        self.on_files, self.clip_files = on_files, clip_files or (lambda: [])
+        self.copied = []
         self.c = THEMES[bool(dark)]
         self.top = None
         self.rows = []
@@ -486,6 +658,27 @@ class Popup:
                      font=("Microsoft YaHei UI", 10), pady=24).pack(fill="x")
         for i, it in enumerate(self.items):
             self.rows.append(self._row(box, i, it))
+
+        if self.on_files:
+            try:
+                self.copied = [x for x in self.clip_files() if os.path.isfile(x)]
+            except Exception:
+                self.copied = []
+            foot = tk.Frame(box, bg=c["bg"])
+            foot.pack(fill="x", padx=10, pady=(6, 0))
+            def btn(text, cmd):
+                b = tk.Label(foot, text=text, bg=c["card"], fg=c["acc"], cursor="hand2", padx=10, pady=6,
+                             font=("Microsoft YaHei UI", 9, "bold"))
+                b.pack(side="left", padx=(0, 6))
+                b.bind("<Button-1>", lambda e: cmd())
+            if self.copied:
+                nm = os.path.basename(self.copied[0]) if len(self.copied) == 1 else f"{len(self.copied)} 个文件"
+                if len(nm) > 22:
+                    nm = nm[:20] + "…"
+                btn(f"📎 发送刚 copy 的 {nm}  (C)", lambda: self._files(self.copied))
+            btn("📂 选文件发送…  (F)", lambda: self._files(None))
+            top.bind("c", lambda e: self.copied and self._files(self.copied))
+            top.bind("f", lambda e: self._files(None))
         tk.Frame(box, bg=c["bg"], height=8).pack()
 
         self.sel = 0
@@ -523,6 +716,8 @@ class Popup:
         show = " ⏎ ".join(l.strip() for l in lines[:3])
         if it.get("kind") == "image":
             show = "🖼 图片  " + (it.get("meta") or "")
+        elif it.get("kind") == "file":
+            show = "📄 " + file_label(it) + "   " + (it.get("meta") or "")
         if len(show) > 110:
             show = show[:110] + "…"
         t = tk.Label(body, text=show, bg=c["card"], fg=c["ink"], anchor="w", justify="left",
@@ -559,6 +754,10 @@ class Popup:
             self.hide()
             self.on_pick(it)
 
+    def _files(self, paths):
+        self.hide()
+        self.on_files(paths)
+
     def _maybe_hide(self):
         if self.top is not None and self.top.focus_get() is None:
             self.hide()
@@ -588,6 +787,26 @@ def popup_main(win, cloud, sh):
     state = {"target": None}
 
     def pick(it):
+        if it.get("kind") == "file":
+            target = state["target"]
+
+            def work():
+                try:
+                    q.put(("note", "⬇ 下载 " + file_label(it) + " …"))
+                    path = save_file(cloud, it)
+                    with sh.lock:
+                        sh.last_text = None
+                    win.set_files([path])
+                    with sh.lock:
+                        sh.last_seq = win.seq()
+                    q.put(("note", "✓ 存在 下载\\飞贴，可以 Ctrl+V 贴文件"))
+                    q.put(("paste", target))
+                    log("⇢ 贴上文件", it.get("device"), path)
+                except Exception as e:
+                    q.put(("note", "✗ 文件拿不到：" + str(e)))
+                    log("✗ 文件拿不到：", e)
+            threading.Thread(target=work, daemon=True).start()
+            return
         if it.get("kind") == "image":
             target = state["target"]
 
@@ -617,12 +836,62 @@ def popup_main(win, cloud, sh):
             root.after(120, win.paste)
         log("⇢ 贴上", it.get("device"), repr(content[:40]))
 
-    pop = Popup(tk, root, sh, cloud.device, pick, win.dark_mode())
+    def send_files(paths):
+        if paths is None:
+            from tkinter import filedialog
+            root.attributes("-topmost", True)
+            paths = list(filedialog.askopenfilenames(parent=root, title="飞贴 · 选要发送的文件（每个最多 20MB）"))
+        if not paths:
+            return
+
+        def work():
+            ok = 0
+            for path in paths[:10]:
+                name = os.path.basename(path)
+                try:
+                    cloud.push_file(path, lambda i, n: q.put(("note", f"⬆ {name}  {i}/{n}")))
+                    ok += 1
+                    log("↑ 文件", path)
+                except Exception as e:
+                    q.put(("note", "✗ " + str(e)))
+                    log("✗ 文件发不到：", path, e)
+                    time.sleep(2.5)
+            if ok:
+                q.put(("note", f"✈ {ok} 个文件飞出去了" if ok > 1 else f"✈ {os.path.basename(paths[0]) if len(paths) == 1 else '文件'} 飞出去了"))
+        threading.Thread(target=work, daemon=True).start()
+
+    note = {"w": None, "h": None}
+
+    def show_note(text):
+        c = THEMES[win.dark_mode()]
+        w = note["w"]
+        if w is None or not w.winfo_exists():
+            w = note["w"] = tk.Toplevel(root)
+            w.overrideredirect(True)
+            w.attributes("-topmost", True)
+            w.configure(bg=c["line"])
+            note["lab"] = tk.Label(w, bg=c["card"], fg=c["ink"], padx=16, pady=10, font=("Microsoft YaHei UI", 10))
+            note["lab"].pack(padx=1, pady=1)
+        note["lab"].configure(text=text)
+        w.update_idletasks()
+        x = w.winfo_screenwidth() - w.winfo_reqwidth() - 24
+        y = w.winfo_screenheight() - w.winfo_reqheight() - 72
+        w.geometry(f"+{x}+{y}")
+        w.deiconify()
+        if note["h"]:
+            root.after_cancel(note["h"])
+        done = text.startswith(("✈", "✓", "✗"))
+        note["h"] = root.after(3500 if done else 60000, lambda: w.withdraw())
+
+    pop = Popup(tk, root, sh, cloud.device, pick, win.dark_mode(), on_files=send_files, clip_files=win.get_files)
 
     def poll():
         try:
             while True:
                 cmd, hwnd = q.get_nowait()
+                if cmd == "note":
+                    show_note(hwnd)
+                    continue
                 if cmd == "paste":
                     win.focus(hwnd)
                     root.after(150, win.paste)

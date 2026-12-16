@@ -30,6 +30,13 @@ public class Cloud {
         public String kind = "text";   // text | image
         public String meta = "";
         public boolean isImage() { return "image".equals(kind); }
+        public boolean isFile() { return "file".equals(kind); }
+        public boolean isText() { return !isImage() && !isFile(); }
+        /** 文件名（content 是「[文件] 名字」） */
+        public String fileName() {
+            String n = content == null ? "" : content.replaceFirst("^\\[文件\\]\\s*", "");
+            return n.isEmpty() ? "file" : n;
+        }
     }
 
     private final SharedPreferences sp;
@@ -134,12 +141,14 @@ public class Cloud {
         return new String(bo.toByteArray(), StandardCharsets.UTF_8);
     }
 
-    private String rpc(String fn, JSONObject body) throws Exception {
+    private String rpc(String fn, JSONObject body) throws Exception { return rpc(fn, body, 30000); }
+
+    private String rpc(String fn, JSONObject body, int readMs) throws Exception {
         if (!ready()) throw new Exception("还没配对");
         HttpURLConnection c = (HttpURLConnection) new URL(url() + "/rest/v1/rpc/" + fn).openConnection();
         try {
             c.setConnectTimeout(8000);
-            c.setReadTimeout(30000);
+            c.setReadTimeout(readMs);
             c.setRequestMethod("POST");
             c.setDoOutput(true);
             c.setRequestProperty("Content-Type", "application/json");
@@ -193,6 +202,85 @@ public class Cloud {
         if (a.length() == 0) throw new Exception("图片已经被删掉了");
         JSONObject o = a.getJSONObject(0);
         return new Object[]{o.getString("mime"), Base64.decode(o.getString("data"), Base64.DEFAULT)};
+    }
+
+    public static final int FILE_MAX = 20 * 1048576, CHUNK = 1572864;
+
+    public interface Progress { void at(int i, int n); }
+
+    /** 上传文件（≤ 20MB），切成 1.5MB 一块；回传新的 id。要先跑 setup4.sql */
+    public long pushFile(byte[] data, String name, String mime, Progress pr) throws Exception {
+        if (data.length == 0) throw new Exception(name + " 是空的");
+        if (data.length > FILE_MAX) throw new Exception(name + " 太大了（" + Img.kb(data.length) + "），最多 20MB");
+        byte[] rnd = new byte[12];
+        new java.security.SecureRandom().nextBytes(rnd);
+        StringBuilder up = new StringBuilder();
+        for (byte x : rnd) up.append(String.format("%02x", x & 0xff));
+        int n = (data.length + CHUNK - 1) / CHUNK;
+        for (int i = 0; i < n; i++) {
+            if (pr != null) pr.at(i, n);
+            int off = i * CHUNK, len = Math.min(CHUNK, data.length - off);
+            JSONObject b = new JSONObject();
+            b.put("p_key", room());
+            b.put("p_up", up.toString());
+            b.put("p_seq", i);
+            b.put("p_data", Base64.encodeToString(data, off, len, Base64.NO_WRAP));
+            for (int t = 0; ; t++) {
+                try { rpc("clip_put_chunk", b, 90000); break; }
+                catch (Exception e) { if (t >= 2) throw fileErr(e); Thread.sleep(2000L * (t + 1)); }
+            }
+        }
+        JSONObject b = new JSONObject();
+        b.put("p_key", room());
+        b.put("p_up", up.toString());
+        b.put("p_name", name);
+        b.put("p_mime", mime == null ? "" : mime);
+        b.put("p_size", data.length);
+        b.put("p_n", n);
+        b.put("p_device", device());
+        try {
+            String t = rpc("clip_push_file", b).trim();
+            try { return Long.parseLong(t); } catch (NumberFormatException e) { return 0; }
+        } catch (Exception e) { throw fileErr(e); }
+    }
+
+    private static Exception fileErr(Exception e) {
+        String m = e.getMessage() == null ? "" : e.getMessage();
+        if (m.contains("Could not find the function")) return new Exception("云端还没跑 setup4.sql");
+        return e;
+    }
+
+    /** 下载文件：回传 {name, mime, bytes} */
+    public Object[] getFile(long id, Progress pr) throws Exception {
+        JSONObject b = new JSONObject();
+        b.put("p_key", room());
+        b.put("p_id", id);
+        JSONArray a;
+        try { a = new JSONArray(rpc("clip_file", b)); } catch (Exception e) { throw fileErr(e); }
+        if (a.length() == 0) throw new Exception("文件已经被删掉了");
+        JSONObject o = a.getJSONObject(0);
+        int n = o.getInt("n");
+        ByteArrayOutputStream bo = new ByteArrayOutputStream((int) Math.min(o.optLong("size", 0), FILE_MAX));
+        for (int i = 0; i < n; i++) {
+            if (pr != null) pr.at(i, n);
+            JSONObject q = new JSONObject();
+            q.put("p_key", room());
+            q.put("p_id", id);
+            q.put("p_seq", i);
+            String t = rpc("clip_chunk", q, 90000).trim();
+            if (t.startsWith("\"")) t = new JSONArray("[" + t + "]").getString(0);
+            bo.write(Base64.decode(t, Base64.DEFAULT));
+        }
+        return new Object[]{o.getString("name"), o.optString("mime", "application/octet-stream"), bo.toByteArray()};
+    }
+
+    /** 云端只留 days 天（要先跑 setup3.sql） */
+    public int prune(int days) throws Exception {
+        JSONObject b = new JSONObject();
+        b.put("p_key", room());
+        b.put("p_days", days);
+        String t = rpc("clip_prune", b).trim();
+        try { return Integer.parseInt(t); } catch (NumberFormatException e) { return 0; }
     }
 
     /** 删一条 */
