@@ -7,6 +7,8 @@
 | `index.html` `manifest.json` `sw.js` `icon*` | 网页版（电脑 / iPad / 手机都能开） |
 | `setup.sql` | 贴进 Supabase（书斋那个项目）SQL Editor 跑一次 |
 | `setup2.sql` | 第二版（图片 + 词库同步），在 setup.sql 之后跑一次 |
+| `setup3.sql` | 第三版（云端保留天数），在 setup2.sql 之后跑一次 |
+| `setup4.sql` | 第四版（传文件，每个 ≤ 20MB，留最新 10 个），在 setup3.sql 之后跑一次 |
 | `feitie_pc.pyw` | Windows 自动同步（网页「设定」下载的版本已填好配对码，用那个） |
 | `android/` | Android 键盘源码 |
 | `.github/workflows/apk.yml` | 推上 GitHub 后自动打包 APK → Releases → `feitie.apk` |

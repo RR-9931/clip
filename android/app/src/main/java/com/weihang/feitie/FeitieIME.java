@@ -694,12 +694,14 @@ public class FeitieIME extends InputMethodService {
         // 剪贴板提示泡：别台设备刚 copy 的东西，5 秒内直接点
         if (bubble != null) {
             final Cloud.Item it = bubble;
-            String one = it.isImage() ? "🖼 图片 " + it.meta : it.content.replaceAll("\\s+", " ").trim();
+            String one = it.isImage() ? "🖼 图片 " + it.meta
+                    : it.isFile() ? Files.icon(it.fileName()) + " " + it.fileName() : it.content.replaceAll("\\s+", " ").trim();
             if (one.length() > 30) one = one.substring(0, 30) + "…";
             TextView chip = chip(devIcon(it.device) + " " + one, true, v -> {
                 bubble = null;
                 freshId = 0;
-                if (it.isImage()) fetchImage(it, false); else out(it.content);
+                if (it.isFile()) getFile(it, false);
+                else if (it.isImage()) fetchImage(it, false); else out(it.content);
                 renderStrip();
             }, null);
             LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(0, dp(36), 1f);
@@ -799,6 +801,7 @@ public class FeitieIME extends InputMethodService {
             String who = devIcon(it.device) + " " + (it.device == null ? "" : it.device);
             String body;
             if (it.isImage()) body = "🖼 图片 " + it.meta;
+            else if (it.isFile()) body = Files.icon(it.fileName()) + " " + it.fileName() + "  ·  " + it.meta;
             else {
                 body = it.content.trim();
                 if (body.length() > 120) body = body.substring(0, 120) + "…";
@@ -815,17 +818,19 @@ public class FeitieIME extends InputMethodService {
             t.setLayoutParams(lp);
             t.setOnClickListener(v -> {
                 tap();
-                if (it.isImage()) fetchImage(it, false); else out(it.content);
+                if (it.isFile()) getFile(it, false);
+                else if (it.isImage()) fetchImage(it, false); else out(it.content);
             });
             t.setOnLongClickListener(v -> {
-                if (it.isImage()) fetchImage(it, true);
+                if (it.isFile()) getFile(it, true);
+                else if (it.isImage()) fetchImage(it, true);
                 else { putLocalClip(it.content); Toast.makeText(this, "放进手机剪贴板了", Toast.LENGTH_SHORT).show(); }
                 return true;
             });
             col.addView(t);
         }
         panelBox.addView(sv, new LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f));
-        panelBox.addView(bottomRow(label("点 = 贴上 · 长按 = 放进剪贴板 / 存相册")));
+        panelBox.addView(bottomRow(label("点 = 贴上 · 长按 = 放进剪贴板 / 存相册 · 文件点 = 存到下载")));
     }
 
     /** 打拼音时的候选条：格子只做一次，之后只换字 */
@@ -2479,7 +2484,7 @@ public class FeitieIME extends InputMethodService {
                 main.postDelayed(() -> {
                     if (bubble != null && bubble.id == bid) { bubble = null; if (comp.length() == 0 && !searchMode) renderStrip(); }
                 }, 5000);
-                if (!newest.isImage()) putLocalClip(newest.content);
+                if (newest.isText()) putLocalClip(newest.content);
             }
             cloud.setLastId(top);
         }
@@ -2494,6 +2499,14 @@ public class FeitieIME extends InputMethodService {
         if (cm == null || text == null) return;
         cloud.setLastLocal(text);
         try { cm.setPrimaryClip(ClipData.newPlainText("飞贴", text)); } catch (Exception ignored) { }
+    }
+
+    /** 文件：存到 下载/飞贴；open = 存完顺便打开 */
+    private void getFile(Cloud.Item it, boolean open) {
+        Files.download(this, it, open, (m, done) -> main.post(() -> {
+            setStatus(m, m.startsWith("✗"));
+            if (done) Toast.makeText(this, m, Toast.LENGTH_SHORT).show();
+        }));
     }
 
     private void setStatus(String s, boolean bad) {

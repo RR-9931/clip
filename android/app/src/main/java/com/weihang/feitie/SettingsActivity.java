@@ -56,7 +56,7 @@ import java.util.function.Supplier;
  */
 public class SettingsActivity extends Activity {
 
-    private static final int REQ_BG = 21, REQ_SEND_IMG = 22, REQ_PERM_IMG = 7;
+    private static final int REQ_BG = 21, REQ_SEND_IMG = 22, REQ_SEND_FILE = 23, REQ_PERM_IMG = 7;
 
     private Cloud cloud;
     private SharedPreferences sp;
@@ -920,6 +920,7 @@ public class SettingsActivity extends Activity {
         LinearLayout br = hrow();
         br.addView(iconTextBtn(R.drawable.ic_paste, "读剪贴板", v -> { CharSequence t = readClip(); if (t != null) sendText(t.toString()); }));
         br.addView(iconTextBtn(R.drawable.ic_image, "图片", v -> pickImage(REQ_SEND_IMG, null)));
+        br.addView(iconTextBtn(R.drawable.ic_attach, "文件", v -> pickFiles()));
         br.addView(new View(this), new LinearLayout.LayoutParams(0, 1, 1f));
         br.addView(button("发送", true, v -> { String t = in.getText().toString(); if (!t.trim().isEmpty()) { sendText(t); in.setText(""); } }));
         c.addView(br);
@@ -974,7 +975,8 @@ public class SettingsActivity extends Activity {
         for (final Cloud.Item it : clipItems) {
             LinearLayout c = card();
             pad(c);
-            TextView bd = text(it.isImage() ? "🖼 图片  " + it.meta : it.content, 15, cInk);
+            TextView bd = text(it.isImage() ? "🖼 图片  " + it.meta
+                    : it.isFile() ? Files.icon(it.fileName()) + " " + it.fileName() + "  ·  " + it.meta : it.content, 15, cInk);
             bd.setMaxLines(6);
             bd.setEllipsize(TextUtils.TruncateAt.END);
             c.addView(bd);
@@ -992,6 +994,7 @@ public class SettingsActivity extends Activity {
     private void copyItem(final Cloud.Item it) {
         final ClipboardManager cm = (ClipboardManager) getSystemService(Context.CLIPBOARD_SERVICE);
         if (cm == null) return;
+        if (it.isFile()) { Files.download(this, it, true, fileMsg()); return; }
         if (!it.isImage()) {
             cloud.setLastLocal(it.content);
             cm.setPrimaryClip(ClipData.newPlainText("飞贴", it.content));
@@ -1014,10 +1017,12 @@ public class SettingsActivity extends Activity {
     }
 
     private void itemMenu(final Cloud.Item it) {
-        final String[] opts = it.isImage() ? new String[]{"复制", "存到相册", "删除"} : new String[]{"复制", "删除"};
+        final String[] opts = it.isImage() ? new String[]{"复制", "存到相册", "删除"}
+                : it.isFile() ? new String[]{"下载并打开", "只存到「下载」", "删除"} : new String[]{"复制", "删除"};
         new AlertDialog.Builder(this).setItems(opts, (d, w) -> {
             String op = opts[w];
-            if (op.equals("复制")) copyItem(it);
+            if (op.equals("复制") || op.equals("下载并打开")) copyItem(it);
+            else if (op.equals("只存到「下载」")) Files.download(this, it, false, fileMsg());
             else if (op.equals("存到相册")) new Thread(() -> {
                 String m;
                 try {
@@ -1081,6 +1086,21 @@ public class SettingsActivity extends Activity {
     // 选图片 / 权限
     // =================================================================
 
+    private Files.Msg fileMsg() {
+        return (m, done) -> main.post(() -> {
+            if (clipState != null) { clipState.setText(m); clipState.setTextColor(m.startsWith("✗") ? cBad : cInk2); }
+            if (done) { toast(m); loadClips(); }
+        });
+    }
+
+    private void pickFiles() {
+        Intent i = new Intent(Intent.ACTION_OPEN_DOCUMENT);
+        i.addCategory(Intent.CATEGORY_OPENABLE);
+        i.setType("*/*");
+        i.putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true);
+        startActivityForResult(i, REQ_SEND_FILE);
+    }
+
     private void pickImage(int req, Runnable after) {
         onImgPicked = after;
         Intent i = new Intent(Intent.ACTION_GET_CONTENT);
@@ -1090,6 +1110,24 @@ public class SettingsActivity extends Activity {
 
     @Override protected void onActivityResult(int req, int res, Intent data) {
         super.onActivityResult(req, res, data);
+        if (req == REQ_SEND_FILE && res == RESULT_OK && data != null) {
+            final java.util.ArrayList<Uri> us = new java.util.ArrayList<>();
+            if (data.getClipData() != null)
+                for (int k = 0; k < data.getClipData().getItemCount(); k++) us.add(data.getClipData().getItemAt(k).getUri());
+            else if (data.getData() != null) us.add(data.getData());
+            if (us.isEmpty()) return;
+            if (clipState != null) clipState.setText("读文件中…");
+            new Thread(() -> {
+                java.util.ArrayList<Object[]> ok = new java.util.ArrayList<>();
+                for (Uri x : us) {
+                    if (ok.size() >= 10) { fileMsg().say("✗ 一次最多 10 个", false); break; }
+                    try { ok.add(Files.read(this, x)); }
+                    catch (Throwable e) { fileMsg().say("✗ " + (e instanceof OutOfMemoryError ? "文件太大，读不下" : e.getMessage()), false); }
+                }
+                if (!ok.isEmpty()) Files.uploadAll(this, ok, fileMsg());
+            }).start();
+            return;
+        }
         if (res != RESULT_OK || data == null || data.getData() == null) return;
         final Uri u = data.getData();
         if (req == REQ_BG) {
