@@ -195,6 +195,15 @@ public class Cloud {
         return new Object[]{o.getString("mime"), Base64.decode(o.getString("data"), Base64.DEFAULT)};
     }
 
+    /** 云端只留 days 天（要先跑 setup3.sql） */
+    public int prune(int days) throws Exception {
+        JSONObject b = new JSONObject();
+        b.put("p_key", room());
+        b.put("p_days", days);
+        String t = rpc("clip_prune", b).trim();
+        try { return Integer.parseInt(t); } catch (NumberFormatException e) { return 0; }
+    }
+
     /** 删一条 */
     public void delete(long id) throws Exception {
         JSONObject b = new JSONObject();

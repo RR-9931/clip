@@ -181,7 +181,7 @@ code{background:var(--bg);border:1px solid var(--line);border-radius:6px;padding
 # 开机自动跑：Win+R → 输入 shell:startup → 把这个文件放进去。
 # 纪录在 %APPDATA%\feitie\log.txt
 
-VERSION = "3.0"            # log 里会写这个版本号
+VERSION = "3.1"            # log 里会写这个版本号
 PAIR = "__PAIR__"          # 网页「设定」里下载的版本会自动填好
 DEVICE = "__DEV__"         # 这台电脑在列表里显示的名字
 
@@ -415,6 +415,42 @@ class Win:
             return False
 
 
+# ---------- 敏感的东西不自动上传（跟手机键盘同一套规则） ----------
+import re
+_OTP = re.compile(r"\s*\d{4,8}\s*")
+_IC = re.compile(r"\s*\d{6}-?\d{2}-?\d{4}\s*")
+_ACCT = re.compile(r"\s*\d[\d -]{8,22}\d\s*")
+
+
+def sensitive(s):
+    t = (s or "").strip()
+    if not t or len(t) > 80:
+        return None
+    if _OTP.fullmatch(t) and not re.fullmatch(r"(19|20)\d\d", t):
+        return "验证码"
+    if _IC.fullmatch(t):
+        return "IC 号码"
+    if _ACCT.fullmatch(t):
+        d = sum(c.isdigit() for c in t)
+        phone = re.fullmatch(r"(\+?60|0)1\d{8,9}", re.sub(r"[ -]", "", t))
+        if 10 <= d <= 19 and not phone:
+            return "户口 / 卡号"
+    if 8 <= len(t) <= 64 and not any(c.isspace() or ord(c) > 0x7e for c in t):
+        low = t.lower()
+        if "://" in low or low.startswith("www.") or re.fullmatch(r".*\.(com|net|org|my|io|gov|edu)(/.*)?", low):
+            return None
+        if re.fullmatch(r"[^@]+@[^@]+\.[a-z]{2,}", t) or re.fullmatch(r"[a-z]+", t):
+            return None
+        lo = sum(c.islower() for c in t); up = sum(c.isupper() for c in t); dg = sum(c.isdigit() for c in t)
+        strong = sum(1 for c in t if not c.isalnum() and c not in "-_./:")
+        kinds = (lo > 0) + (up > 0) + (dg > 0) + (strong > 0)
+        if strong > 0 and kinds >= 3:
+            return "密码"
+        if len(t) >= 12 and lo >= 2 and up >= 2 and dg >= 2 and strong == 0 and not re.search(r"[a-z]{4,}", t):
+            return "密码"
+    return None
+
+
 def kb(n):
     return f"{n / 1048576:.1f}MB" if n >= 1048576 else f"{n // 1024}KB"
 
@@ -550,6 +586,9 @@ def run(cloud, clip, sh, sleep=time.sleep, now=time.monotonic, loops=None):
                         sh.last_text = t
                     else:
                         t = None
+            if t and sensitive(t):
+                log("🔒 看起来是" + sensitive(t) + "，没有上传")
+                t = None
             if t:
                 cloud.push(t)
                 log("↑ 上传", repr(t[:40]))

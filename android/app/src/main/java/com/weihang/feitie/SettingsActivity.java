@@ -299,10 +299,15 @@ public class SettingsActivity extends Activity {
         c1.addView(divider());
         c1.addView(row("🎨", 0xFF1F9E8F, "外观与手感", themeName() + (KbTheme.hasBg(this, sp) ? " · 背景图" : "")
                 + " · 按键 " + sp.getInt("keyH", 48) + "dp", v -> push(this::lookPage)));
+        c1.addView(divider());
+        c1.addView(row("🧭", 0xFF0F766E, "导航条", FeitieIME.navItems(sp).size() + " 个按钮 · 高度 " + sp.getInt("navH", 38) + "dp", v -> push(this::navPage)));
         body.addView(c1);
 
         body.addView(section("输入"));
         LinearLayout c2 = card();
+        c2.addView(row("✍️", 0xFF9333EA, "打字选项", (sp.getBoolean("trad", false) ? "繁体输出" : "简体输出")
+                + (sp.getBoolean("autoCap", true) ? " · 英文自动大写" : ""), v -> push(this::typingPage)));
+        c2.addView(divider());
         c2.addView(row("📝", 0xFFE08A1E, "快捷短语", Dict.phrases(sp).size() + " 个", v -> push(this::phrasePage)));
         c2.addView(divider());
         long at = sp.getLong("syncAt", 0);
@@ -317,6 +322,9 @@ public class SettingsActivity extends Activity {
         LinearLayout c3 = card();
         c3.addView(row("📸", 0xFFD9467A, "截图自动飞", (sp.getBoolean("autoShot", false) && canReadImages() ? "开着" : "没开")
                 + " · " + sp.getString("shotLog", "还没有截图"), v -> push(this::shotPage)));
+        c3.addView(divider());
+        c3.addView(row("🔒", 0xFF475569, "隐私与保留", (sp.getBoolean("noSecret", true) ? "不传验证码 / 密码" : "什么都传")
+                + " · " + keepName(sp.getInt("keepDays", 0)), v -> push(this::privacyPage)));
         c3.addView(divider());
         c3.addView(row("🎞️", 0xFF6B7280, "GIF", cloud.giphyKey().isEmpty() ? "还没设定 key" : "已设定 ✓", v -> push(this::gifPage)));
         body.addView(c3);
@@ -569,6 +577,137 @@ public class SettingsActivity extends Activity {
         return box;
     }
 
+    private static final String[][] NAV_NAMES = {
+            {"clip", "云剪贴板"}, {"trans", "翻译"}, {"emoji", "表情"}, {"gif", "GIF"}, {"note", "快捷短语"}, {"sym", "更多符号"}};
+
+    private static String navName(String id) {
+        for (String[] n : NAV_NAMES) if (n[0].equals(id)) return n[1];
+        return id;
+    }
+
+    private View navPage() {
+        LinearLayout[] o = new LinearLayout[1];
+        View pg = page("导航条", true, o);
+        LinearLayout body = o[0];
+        LinearLayout c = card();
+        pad(c);
+        c.addView(slider("高度（候选字那条也一样）", "navH", 38, 28, 52, "dp", null));
+        body.addView(c);
+
+        body.addView(section("按钮（开关 / 上下移动排顺序）"));
+        final List<String> order = new ArrayList<>();
+        for (String id : sp.getString("navOrder", FeitieIME.NAV_ALL).split(",")) if (!id.isEmpty() && !order.contains(id)) order.add(id);
+        for (String id : FeitieIME.NAV_ALL.split(",")) if (!order.contains(id)) order.add(id);
+        final String off = "," + sp.getString("navOff", "sym") + ",";
+        LinearLayout c2 = card();
+        for (int i = 0; i < order.size(); i++) {
+            final int k = i;
+            final String id = order.get(i);
+            if (i > 0) c2.addView(divider());
+            LinearLayout r = hrow();
+            r.setPadding(dp(18), dp(6), dp(6), dp(6));
+            r.addView(text(navName(id), 16, cInk), new LinearLayout.LayoutParams(0, -2, 1f));
+            r.addView(arrow(R.drawable.ic_up, k > 0, v -> { order.add(k - 1, order.remove(k)); saveNav(order); setPage(this::navPage, false); }));
+            r.addView(arrow(R.drawable.ic_down, k < order.size() - 1, v -> { order.add(k + 1, order.remove(k)); saveNav(order); setPage(this::navPage, false); }));
+            Switch sw = new Switch(this);
+            sw.setChecked(!off.contains("," + id + ","));
+            sw.setThumbTintList(new ColorStateList(new int[][]{{android.R.attr.state_checked}, {}}, new int[]{cAcc, 0xFFBFC6D1}));
+            sw.setTrackTintList(new ColorStateList(new int[][]{{android.R.attr.state_checked}, {}}, new int[]{KbTheme.alpha(cAcc, 45), KbTheme.alpha(cInk2, 35)}));
+            sw.setOnCheckedChangeListener((b, v) -> {
+                List<String> offs = new ArrayList<>();
+                for (String x : sp.getString("navOff", "sym").split(",")) if (!x.isEmpty() && !x.equals(id)) offs.add(x);
+                if (!v) offs.add(id);
+                sp.edit().putString("navOff", TextUtils.join(",", offs)).apply();
+            });
+            r.addView(sw);
+            c2.addView(r);
+        }
+        body.addView(c2);
+        body.addView(note("改完把键盘收起再打开就会更新。"));
+        return pg;
+    }
+
+    private View arrow(int res, boolean enabled, View.OnClickListener l) {
+        FrameLayout f = new FrameLayout(this);
+        ImageView iv = new ImageView(this);
+        iv.setImageDrawable(icon(res, enabled ? cInk : KbTheme.alpha(cInk2, 35)));
+        f.addView(iv, new FrameLayout.LayoutParams(dp(24), dp(24), Gravity.CENTER));
+        if (enabled) { f.setBackground(ripple(0x00000000, dp(20))); f.setOnClickListener(l); }
+        f.setLayoutParams(new LinearLayout.LayoutParams(dp(42), dp(42)));
+        return f;
+    }
+
+    private void saveNav(List<String> order) { sp.edit().putString("navOrder", TextUtils.join(",", order)).apply(); }
+
+    private View typingPage() {
+        LinearLayout[] o = new LinearLayout[1];
+        View pg = page("打字选项", true, o);
+        LinearLayout body = o[0];
+        body.addView(section("中文"));
+        LinearLayout c = card();
+        c.addView(switchRow("繁体输出", "打出来直接是繁体（候选也显示繁体）", "trad", false));
+        body.addView(c);
+        body.addView(section("英文"));
+        LinearLayout c2 = card();
+        c2.addView(switchRow("句子开头自动大写", "英文模式；跟着输入框自己的设定（email、网址框不会）", "autoCap", true));
+        c2.addView(divider());
+        c2.addView(switchRow("两下空白打句号", "英文模式：快快按两下空白 → 「. 」", "dblSpace", true));
+        body.addView(c2);
+        body.addView(note("改完把键盘收起再打开就会更新。"));
+        return pg;
+    }
+
+    private static final int[] KEEP = {0, 90, 30, 7, 1};
+
+    private static String keepName(int d) {
+        return d <= 0 ? "永久保留" : "只留 " + d + " 天";
+    }
+
+    private View privacyPage() {
+        LinearLayout[] o = new LinearLayout[1];
+        View pg = page("隐私与保留", true, o);
+        LinearLayout body = o[0];
+        LinearLayout c = card();
+        c.addView(switchRow("不传敏感的东西", "验证码、密码、户口 / 卡号、IC 号码，还有密码管理器标了敏感的，都不会自动飞上云端", "noSecret", true));
+        body.addView(c);
+        body.addView(note("只管「自动」同步；你自己在剪贴板页按发送、或者用分享，还是照样会传。"));
+
+        body.addView(section("云端保留多久"));
+        LinearLayout c2 = card();
+        int cur = sp.getInt("keepDays", 0);
+        for (int i = 0; i < KEEP.length; i++) {
+            final int d = KEEP[i];
+            if (i > 0) c2.addView(divider());
+            c2.addView(choiceRow(keepName(d), d == 0 ? "不会自动删" : "超过 " + d + " 天的自动删掉（文字和图片）", d == cur,
+                    v -> { sp.edit().putInt("keepDays", d).apply(); setPage(this::privacyPage, false); }));
+        }
+        body.addView(c2);
+        LinearLayout c3 = card();
+        pad(c3);
+        final TextView m = text("键盘每 30 分钟会自己清一次。第一次用要先在 Supabase 跑 setup3.sql。", 14, cInk2);
+        c3.addView(button("马上清理", true, v -> {
+            final int d = sp.getInt("keepDays", 0);
+            if (d <= 0) { m.setText("现在是「永久保留」，没东西要清"); return; }
+            m.setText("清理中…");
+            new Thread(() -> {
+                String r;
+                boolean ok;
+                try { r = "✓ 删掉了 " + cloud.prune(d) + " 条"; ok = true; }
+                catch (Exception e) {
+                    String em = String.valueOf(e.getMessage());
+                    r = em.contains("clip_prune") ? "✗ 还没跑 setup3.sql（Supabase → SQL Editor）" : "✗ " + em;
+                    ok = false;
+                }
+                final String rr = r;
+                final boolean okk = ok;
+                main.post(() -> { m.setText(rr); m.setTextColor(okk ? cOk : cBad); });
+            }).start();
+        }));
+        c3.addView(m);
+        body.addView(c3);
+        return pg;
+    }
+
     private View phrasePage() {
         LinearLayout[] o = new LinearLayout[1];
         View pg = page("快捷短语", true, o);
@@ -728,6 +867,7 @@ public class SettingsActivity extends Activity {
                 {"导航条", "剪贴板 · 翻译 · 表情 · GIF · 快捷短语。别台设备 copy 了东西，会冒出一个提示泡 5 秒，点一下就贴上。"},
                 {"云剪贴板", "飞键开着时，手机 copy 的自动飞去电脑 / iPad；别台设备 copy 的自动进手机剪贴板。图片也可以：相册按分享 → 飞贴。"},
                 {"更多标点", "?123 那页按「更多」：常用 / 中文 / 英文 / 数学 / 符号 / 单位，常用的会排最前面。长按「，」「。」跳出一排标点，手指滑过去放开就打出来。"},
+                {"9 键选拼音", "左边那栏点了拼音，发现选错 → 按删除就取消那次选择，数字会回来。"},
                 {"计算器", "打一串算式（12*3+5、RM 1,200 × 15%、200+10%），导航条会冒出「= 答案」，点一下就补在后面，原本的算式留着。按 ✕ 就不理它。"},
                 {"常用的越来越前", "选得越多的字、emoji、英文词、标点越靠前；分开选的词会自己记住。"}};
         for (String[] t : tips) {
