@@ -731,7 +731,7 @@ public class FeitieIME extends InputMethodService {
         // 剪贴板提示泡：别台设备刚 copy 的东西，5 秒内直接点
         if (bubble != null) {
             final Cloud.Item it = bubble;
-            String one = it.isImage() ? "🖼 图片 " + it.meta
+            String one = it.isImage() ? "图片 · 点一下贴上"
                     : it.isFile() ? Files.icon(it.fileName()) + " " + it.fileName() : it.content.replaceAll("\\s+", " ").trim();
             if (one.length() > 30) one = one.substring(0, 30) + "…";
             TextView chip = chip(devIcon(it.device) + " " + one, true, v -> {
@@ -745,6 +745,15 @@ public class FeitieIME extends InputMethodService {
             lp.setMargins(dp(3), dp(4), dp(3), dp(4));
             chip.setLayoutParams(lp);
             chip.setEllipsize(TextUtils.TruncateAt.END);
+            if (it.isImage()) {
+                // 图片：前面放小缩图
+                ImageView iv = Thumbs.view(this, dp(6), KbTheme.alpha(cText, 20));
+                Thumbs.into(this, it.id, iv);
+                iv.setOnClickListener(v -> chip.performClick());
+                LinearLayout.LayoutParams ilp = new LinearLayout.LayoutParams(dp(44), dp(34));
+                ilp.setMargins(dp(4), dp(5), 0, dp(5));
+                stripBox.addView(iv, ilp);
+            }
             stripBox.addView(chip);
             // 智能识别：电话 / 网址 / 地址 → 多一个按钮
             if (it.isText()) for (final Smart.Act a : Smart.detect(it.content)) {
@@ -845,7 +854,7 @@ public class FeitieIME extends InputMethodService {
             TextView t = new TextView(this);
             String who = devIcon(it.device) + " " + (it.device == null ? "" : it.device);
             String body;
-            if (it.isImage()) body = "🖼 图片 " + it.meta;
+            if (it.isImage()) body = it.meta;
             else if (it.isFile()) body = Files.icon(it.fileName()) + " " + it.fileName() + "  ·  " + it.meta;
             else {
                 body = it.content.trim();
@@ -866,6 +875,24 @@ public class FeitieIME extends InputMethodService {
                 if (it.isFile()) getFile(it, false);
                 else if (it.isImage()) fetchImage(it, false); else out(it.content);
             });
+            if (it.isImage()) {
+                // 图片：左边直接放缩图，右边大小、谁发的
+                LinearLayout wrap = hbox();
+                wrap.setLayoutParams(t.getLayoutParams());
+                wrap.setBackground(ripple(cKey, dp(12)));
+                wrap.setPadding(dp(6), dp(6), 0, dp(6));
+                wrap.setGravity(Gravity.CENTER_VERTICAL);
+                ImageView iv = Thumbs.view(this, dp(8), KbTheme.alpha(cText, 20));
+                Thumbs.into(this, it.id, iv);
+                iv.setOnClickListener(v -> t.performClick());
+                iv.setOnLongClickListener(v -> t.performLongClick());
+                wrap.addView(iv, new LinearLayout.LayoutParams(dp(96), dp(72)));
+                t.setBackground(ripple(0x00000000, dp(12)));
+                t.setLayoutParams(new LinearLayout.LayoutParams(0, dp(72), 1f));
+                t.setGravity(Gravity.CENTER_VERTICAL);
+                wrap.addView(t);
+                t.setTag(wrap);
+            }
             List<Smart.Act> acts = it.isText() ? Smart.detect(it.content) : new ArrayList<>();
             if (!acts.isEmpty()) {
                 // 有电话 / 网址 / 地址 → 卡片下面多一排按钮
