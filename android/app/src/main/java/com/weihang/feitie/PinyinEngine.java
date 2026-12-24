@@ -494,11 +494,14 @@ public final class PinyinEngine {
                 for (String ab : abbrs(S, k)) {
                     Group g = groups.get(ab);
                     if (g != null) {
-                        int got = 0;
-                        for (int i = 0; i < g.w.length && got < 60; i++) {
+                        // 完整对上的、只对上开头的（打 jia 出 jian / jiao）分开算名额：
+                        // 不然常用的 jian、jiao 会把名额用完，比较少用的 jia 字就出不来
+                        int gotExact = 0, gotPrefix = 0;
+                        for (int i = 0; i < g.w.length && (gotExact < 150 || gotPrefix < 40); i++) {
                             int m = match(g.py[i], S, full, k);
                             if (m < 0) continue;
-                            got++;
+                            if (m == 1) { if (gotExact >= 150) continue; gotExact++; }
+                            else { if (gotPrefix >= 40) continue; gotPrefix++; }
                             offer(best, new Cand(g.w[i], g.py[i], consumed, m == 1, score(g.wt[i], count(g.w[i], g.py[i]))));
                         }
                     }
