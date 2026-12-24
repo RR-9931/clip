@@ -1772,7 +1772,7 @@ public class FeitieIME extends InputMethodService {
         List<String> opts = new ArrayList<>();
         if (e != null && e.isLoaded()) {
             e.fixTypos = pyFix;
-            c = e.query(input, 80);
+            c = e.query(input, 2000);   // 全部候选都给，展开的格子滑到底就看得到
             c = Mix.merge(c, input, Dict.peekEn());   // 中英混输（9 键也会找英文）
             c = withEmoji(c, input.length());
             boolean dig = hasDigit(input);
