@@ -8,7 +8,7 @@
 # 开机自动跑：Win+R → 输入 shell:startup → 把这个文件放进去。
 # 纪录在 %APPDATA%\feitie\log.txt
 
-VERSION = "3.3"            # log 里会写这个版本号
+VERSION = "3.4"            # log 里会写这个版本号
 PAIR = "__PAIR__"          # 网页「设定」里下载的版本会自动填好
 DEVICE = "__DEV__"         # 这台电脑在列表里显示的名字
 
@@ -362,6 +362,33 @@ if ((Get-Item $png).Length -gt 1500000) {
 }
 '''
 
+# 一次把好几张图缩成 PNG 小图（Tk 读不了 JPEG）；清单每行「原图|输出」
+PS_THUMB = r'''
+Add-Type -AssemblyName System.Drawing
+foreach ($line in [System.IO.File]::ReadAllLines('LISTPATH', [System.Text.Encoding]::UTF8)) {
+  $p = $line.Split('|')
+  if ($p.Length -lt 2) { continue }
+  try {
+    $img = [System.Drawing.Image]::FromFile($p[0])
+    try {
+      $o = $img.GetPropertyItem(0x0112).Value[0]
+      if ($o -eq 3) { $img.RotateFlip('Rotate180FlipNone') }
+      elseif ($o -eq 6) { $img.RotateFlip('Rotate90FlipNone') }
+      elseif ($o -eq 8) { $img.RotateFlip('Rotate270FlipNone') }
+    } catch {}
+    $s = [Math]::Min(1.0, [Math]::Min(MAXW / $img.Width, MAXH / $img.Height))
+    $nw = [Math]::Max(1, [int]($img.Width * $s)); $nh = [Math]::Max(1, [int]($img.Height * $s))
+    $b = New-Object System.Drawing.Bitmap($nw, $nh)
+    $g = [System.Drawing.Graphics]::FromImage($b)
+    $g.InterpolationMode = 'HighQualityBicubic'
+    $g.DrawImage($img, 0, 0, $nw, $nh); $g.Dispose()
+    $b.Save($p[1], [System.Drawing.Imaging.ImageFormat]::Png)
+    $b.Dispose(); $img.Dispose()
+    Write-Output ("ok " + $p[1])
+  } catch { Write-Output ("bad " + $p[0]) }
+}
+'''
+
 PS_SET = r'''
 Add-Type -AssemblyName System.Windows.Forms, System.Drawing
 $img = [System.Drawing.Image]::FromFile('IMGPATH')
@@ -448,6 +475,81 @@ class Cloud:
         parts = [base64.b64decode(self.rpc("clip_chunk", {"p_key": self.room, "p_id": item_id, "p_seq": i}, timeout=90))
                  for i in range(int(r["n"]))]
         return r["name"], b"".join(parts)
+
+
+THUMB_DIR = os.path.join(tempfile.gettempdir(), "feitie_thumbs")
+THUMB_W, THUMB_H = 360, 190
+
+
+class Thumbs:
+    """云端图片 → 小 PNG（存在 %TEMP%\\feitie_thumbs），弹窗直接显示"""
+
+    def __init__(self, cloud, ps):
+        self.cloud, self.ps = cloud, ps
+        self.bad = set()
+        self.lock = threading.Lock()
+
+    @staticmethod
+    def path(item_id):
+        return os.path.join(THUMB_DIR, f"{item_id}.png")
+
+    def ready(self, item_id):
+        return os.path.isfile(self.path(item_id))
+
+    def make(self, items):
+        """把还没有小图的那几张做好（背景跑）。回传做好几张"""
+        with self.lock:
+            todo = [it for it in items if it.get("kind") == "image" and it["id"] not in self.bad
+                    and not self.ready(it["id"])][:12]
+            if not todo:
+                return 0
+            os.makedirs(THUMB_DIR, exist_ok=True)
+            lines, srcs = [], []
+            for it in todo:
+                try:
+                    mime, data = self.cloud.blob(it["id"])
+                except Exception:
+                    self.bad.add(it["id"])
+                    continue
+                src = os.path.join(THUMB_DIR, f"{it['id']}.src")
+                with open(src, "wb") as f:
+                    f.write(data)
+                srcs.append((it["id"], src))
+                lines.append(src + "|" + self.path(it["id"]) + ".tmp")
+            if not lines:
+                return 0
+            lst = os.path.join(THUMB_DIR, "list.txt")
+            with open(lst, "w", encoding="utf-8") as f:
+                f.write("\n".join(lines))
+            try:
+                self.ps(PS_THUMB.replace("LISTPATH", lst.replace("'", "''"))
+                        .replace("MAXW", f"{THUMB_W}.0").replace("MAXH", f"{THUMB_H}.0"), timeout=90)
+            except Exception as e:
+                log("✗ 小图：", e)
+            n = 0
+            for item_id, src in srcs:
+                tmp = self.path(item_id) + ".tmp"
+                if os.path.isfile(tmp):
+                    os.replace(tmp, self.path(item_id))
+                    n += 1
+                else:
+                    self.bad.add(item_id)
+                try:
+                    os.remove(src)
+                except OSError:
+                    pass
+            self._trim()
+            return n
+
+    @staticmethod
+    def _trim():
+        try:
+            fs = sorted((os.path.join(THUMB_DIR, x) for x in os.listdir(THUMB_DIR) if x.endswith(".png")),
+                        key=os.path.getmtime)
+            for x in fs[:-80]:
+                os.remove(x)
+        except OSError:
+            pass
 
 
 def file_label(it):
@@ -632,8 +734,11 @@ class Popup:
     MAX_H = 560
     TABS = (("all", "全部"), ("text", "文字"), ("image", "图片"), ("file", "文件"))
 
-    def __init__(self, tk, root, sh, device, on_pick, dark=False, on_files=None, clip_files=None):
+    def __init__(self, tk, root, sh, device, on_pick, dark=False, on_files=None, clip_files=None, thumbs=None):
         self.tk, self.root, self.sh, self.device, self.on_pick = tk, root, sh, device, on_pick
+        self.thumbs = thumbs
+        self.photos = {}       # id → PhotoImage（要留着，不然 Tk 会把图清掉）
+        self.waiting = False
         self.on_files, self.clip_files = on_files, clip_files or (lambda: [])
         self.c = THEMES[bool(dark)]
         self.top = None
@@ -841,14 +946,16 @@ class Popup:
             y = 80
         for i, it in enumerate(self.items):
             kind = it.get("kind") or "text"
+            photo = self._photo(it) if kind == "image" else None
             if kind == "image":
-                body = ["🖼  图片   " + (it.get("meta") or "")]
+                body = []
             elif kind == "file":
                 body = self._wrap(self.f_body, "📄  " + file_label(it) + "   " + (it.get("meta") or ""), W - 92, 1)
             else:
                 body = self._wrap(self.f_body, (it.get("content") or "").replace("\r", ""), W - 92, 2)
             lh = self.f_body.metrics("linespace")
-            h = 14 + lh * len(body) + 6 + self.f_meta.metrics("linespace") + 12
+            ih = (photo.height() if photo else 96) if kind == "image" else 0
+            h = 14 + lh * len(body) + ih + 6 + self.f_meta.metrics("linespace") + 12
             x0, y0, x1, y1 = 12, y, W - 12, y + h
             on, hov = i == self.sel, i == self.hover
             bg = c["hi"] if on else c["hov"] if hov else c["card"]
@@ -862,8 +969,19 @@ class Popup:
             for line in body:
                 cv.create_text(x0 + 44, ty, text=line, anchor="nw", fill=c["ink"], font=self.f_body)
                 ty += lh
+            if kind == "image":
+                if photo:
+                    cv.create_image(x0 + 44, ty, image=photo, anchor="nw")
+                else:
+                    self._round(cv, x0 + 44, ty, x0 + 44 + 160, ty + ih, 8, fill=c["tag"], outline="")
+                    bad = self.thumbs is not None and it["id"] in self.thumbs.bad
+                    cv.create_text(x0 + 44 + 80, ty + ih // 2, text="🖼 看不到预览" if bad else "🖼 载入中…",
+                                   fill=c["ink2"], font=self.f_meta)
+                ty += ih
             mine = it.get("device") == self.device
             meta = f"{dev_icon(it.get('device'))} {it.get('device') or '?'}   ·   {ago(it.get('created_at'))}"
+            if kind == "image" and it.get("meta"):
+                meta = f"{it.get('meta')}   ·   " + meta
             cv.create_text(x0 + 44, ty + 6, text=meta, anchor="nw", fill=c["ink2"], font=self.f_meta)
             if mine:
                 tw = self.f_meta.measure("这台") + 14
@@ -879,6 +997,40 @@ class Popup:
             self.top.geometry(f"{self.W}x{self.top.winfo_reqheight()}+{self.top.winfo_x()}+{self.top.winfo_y()}")
         n = len(self.all)
         self.l_count.configure(text=f"{len(self.items)} / {n} 条" if len(self.items) != n else f"{n} 条")
+
+    def _photo(self, it):
+        """拿这张图的小图；还没好就叫背景去做，等一下自己重画"""
+        i = it["id"]
+        if i in self.photos:
+            return self.photos[i]
+        if self.thumbs is None:
+            return None
+        if self.thumbs.ready(i):
+            try:
+                self.photos[i] = self.tk.PhotoImage(file=self.thumbs.path(i))
+                return self.photos[i]
+            except Exception:
+                return None
+        if i in self.thumbs.bad:
+            return None
+        if not self.waiting and self.top is not None:
+            self.waiting = True
+            items = list(self.items)
+            threading.Thread(target=lambda: self.thumbs.make(items), daemon=True).start()
+            self.top.after(700, self._recheck)
+        return None
+
+    def _recheck(self):
+        self.waiting = False
+        if self.top is None:
+            return
+        missing = [it for it in self.items if (it.get("kind") == "image" and it["id"] not in self.photos
+                                                and it["id"] not in self.thumbs.bad)]
+        if any(self.thumbs.ready(it["id"]) for it in missing):
+            self._render()
+        elif missing:
+            self.waiting = True
+            self.top.after(700, self._recheck)
 
     def _see(self, i):
         if not self.boxes or i >= len(self.boxes):
@@ -1086,7 +1238,21 @@ def popup_main(win, cloud, sh):
         done = text.startswith(("✈", "✓", "✗"))
         note["h"] = root.after(3500 if done else 60000, lambda: w.withdraw())
 
-    pop = Popup(tk, root, sh, cloud.device, pick, win.dark_mode(), on_files=send_files, clip_files=win.get_files)
+    thumbs = Thumbs(cloud, win._ps)
+
+    def prefetch():
+        # 背景先把最近几张图的小图做好，打开弹窗就马上有
+        while True:
+            try:
+                with sh.lock:
+                    items = list(sh.recent)
+                thumbs.make(items)
+            except Exception as e:
+                log("✗ 小图：", e)
+            time.sleep(8)
+    threading.Thread(target=prefetch, daemon=True).start()
+
+    pop = Popup(tk, root, sh, cloud.device, pick, win.dark_mode(), on_files=send_files, clip_files=win.get_files, thumbs=thumbs)
 
     def poll():
         try:

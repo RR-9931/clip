@@ -1005,10 +1005,19 @@ public class SettingsActivity extends Activity {
         for (final Cloud.Item it : clipItems) {
             LinearLayout c = card();
             pad(c);
-            TextView bd = text(it.isImage() ? "🖼 图片  " + it.meta
-                    : it.isFile() ? Files.icon(it.fileName()) + " " + it.fileName() + "  ·  " + it.meta : it.content, 15, cInk);
+            if (it.isImage()) {
+                // 图片直接显示出来
+                android.widget.ImageView iv = Thumbs.view(this, dp(12), KbTheme.alpha(cInk, 6));
+                iv.setScaleType(android.widget.ImageView.ScaleType.FIT_CENTER);
+                Thumbs.into(this, it.id, iv);
+                c.addView(iv, new LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, dp(190)));
+            }
+            TextView bd = text(it.isImage() ? it.meta
+                    : it.isFile() ? Files.icon(it.fileName()) + " " + it.fileName() + "  ·  " + it.meta : it.content,
+                    it.isImage() ? 12 : 15, it.isImage() ? cInk2 : cInk);
             bd.setMaxLines(6);
             bd.setEllipsize(TextUtils.TruncateAt.END);
+            if (it.isImage()) bd.setPadding(0, dp(8), 0, 0);
             c.addView(bd);
             boolean mine = cloud.device().equals(it.device);
             TextView meta = text(devIcon(it.device) + " " + it.device + (mine ? " · 这台" : "") + " · " + ago(it.createdAt), 12, cInk2);
