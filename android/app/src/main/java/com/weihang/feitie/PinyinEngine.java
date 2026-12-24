@@ -494,11 +494,10 @@ public final class PinyinEngine {
                 for (String ab : abbrs(S, k)) {
                     Group g = groups.get(ab);
                     if (g != null) {
-                        int got = 0;
-                        for (int i = 0; i < g.w.length && got < 60; i++) {
+                        // 整组都找，不设上限（排序时完整对上的一定排在只对上开头的前面）
+                        for (int i = 0; i < g.w.length; i++) {
                             int m = match(g.py[i], S, full, k);
                             if (m < 0) continue;
-                            got++;
                             offer(best, new Cand(g.w[i], g.py[i], consumed, m == 1, score(g.wt[i], count(g.w[i], g.py[i]))));
                         }
                     }

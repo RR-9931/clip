@@ -12,6 +12,7 @@ import android.graphics.Canvas;
 import android.graphics.ImageDecoder;
 import android.graphics.Paint;
 import android.graphics.drawable.Animatable;
+import android.graphics.Color;
 import android.graphics.drawable.Drawable;
 import android.graphics.drawable.GradientDrawable;
 import android.graphics.drawable.RippleDrawable;
@@ -1772,7 +1773,7 @@ public class FeitieIME extends InputMethodService {
         List<String> opts = new ArrayList<>();
         if (e != null && e.isLoaded()) {
             e.fixTypos = pyFix;
-            c = e.query(input, 80);
+            c = e.query(input, 2000);   // 全部候选都给，展开的格子滑到底就看得到
             c = Mix.merge(c, input, Dict.peekEn());   // 中英混输（9 键也会找英文）
             c = withEmoji(c, input.length());
             boolean dig = hasDigit(input);
@@ -2270,6 +2271,62 @@ public class FeitieIME extends InputMethodService {
         } catch (Exception ignored) { }
         emojiCount = Dict.emojiCounts(sp);
         if (emojiCount.isEmpty()) emojiCat = 1;
+        skinOk = new HashSet<>();
+        try (BufferedReader br = new BufferedReader(new InputStreamReader(getAssets().open("emoji_skin.txt"), StandardCharsets.UTF_8))) {
+            String line = br.readLine();
+            if (line != null) for (String e : line.trim().split(" ")) skinOk.add(e);
+        } catch (Exception ignored) { }
+    }
+
+    private HashSet<String> skinOk = new HashSet<>();
+    private static final String[] TONES = {"", "\uD83C\uDFFB", "\uD83C\uDFFC", "\uD83C\uDFFD", "\uD83C\uDFFE", "\uD83C\uDFFF"};
+
+    /** 加肤色：第一个字后面插肤色记号（后面的 FE0F 要拿掉） */
+    private static String withTone(String e, int t) {
+        if (t <= 0 || t >= TONES.length) return e;
+        int n = Character.charCount(e.codePointAt(0));
+        String rest = e.substring(n);
+        if (rest.startsWith("\uFE0F")) rest = rest.substring(1);
+        return e.substring(0, n) + TONES[t] + rest;
+    }
+
+    /** 长按可以换肤色的 emoji → 上面跳出 6 种肤色 */
+    private void skinPopup(View anchor, String base) {
+        LinearLayout row = hbox();
+        row.setPadding(dp(4), dp(4), dp(4), dp(4));
+        GradientDrawable bg = new GradientDrawable();
+        bg.setColor(cKey == 0 ? 0xFF333333 : (cKey | 0xFF000000));
+        bg.setCornerRadius(dp(12));
+        bg.setStroke(dp(1), KbTheme.alpha(cText, 18));
+        row.setBackground(bg);
+        final android.widget.PopupWindow pw = new android.widget.PopupWindow(row, LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT, true);
+        int cur = sp.getInt("skinTone", 0);
+        for (int i = 0; i < TONES.length; i++) {
+            final int k = i;
+            final String e = withTone(base, i);
+            TextView t = new TextView(this);
+            t.setText(e);
+            t.setTextSize(TypedValue.COMPLEX_UNIT_SP, 28);
+            t.setGravity(Gravity.CENTER);
+            t.setBackground(ripple(i == cur ? KbTheme.alpha(cAcc, 25) : 0x00000000, dp(8)));
+            t.setOnClickListener(v -> {
+                tap();
+                sp.edit().putInt("skinTone", k).apply();
+                pw.dismiss();
+                out(e);
+                usedEmoji(e);
+                renderPanel();
+            });
+            row.addView(t, new LinearLayout.LayoutParams(dp(46), dp(50)));
+        }
+        pw.setOutsideTouchable(true);
+        row.measure(View.MeasureSpec.UNSPECIFIED, View.MeasureSpec.UNSPECIFIED);
+        int[] at = new int[2];
+        anchor.getLocationInWindow(at);
+        int w = row.getMeasuredWidth();
+        int x = Math.max(dp(4), Math.min(at[0] + anchor.getWidth() / 2 - w / 2, panelBox.getWidth() - w - dp(4)));
+        try { pw.showAtLocation(anchor, Gravity.NO_GRAVITY, x, at[1] - row.getMeasuredHeight() - dp(4)); }
+        catch (Exception ignored) { }
     }
 
     private List<String> recentEmoji() {
@@ -2277,7 +2334,9 @@ public class FeitieIME extends InputMethodService {
         Collections.reverse(l);
         Collections.sort(l, (a, b) -> b.getValue() - a.getValue());
         List<String> out = new ArrayList<>();
-        for (int i = 0; i < l.size() && i < 40; i++) out.add(l.get(i).getKey());
+        HashSet<String> kao = new HashSet<>();
+        for (String[] c : emojiCats) if (c[0].equals("颜文字")) kao.addAll(Arrays.asList(c).subList(1, c.length));
+        for (int i = 0; i < l.size() && out.size() < 40; i++) if (!kao.contains(l.get(i).getKey())) out.add(l.get(i).getKey());
         return out;
     }
 
@@ -2309,18 +2368,24 @@ public class FeitieIME extends InputMethodService {
         panelBox.addView(hs, new LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, dp(38)));
 
         final List<String> list;
+        boolean kao = false;
         if (emojiCat == 0) list = recentEmoji();
         else {
             String[] c = emojiCats.get(Math.min(emojiCat, emojiCats.size()) - 1);
-            list = Arrays.asList(c).subList(1, c.length);
+            kao = c[0].equals("颜文字");
+            final int tone = sp.getInt("skinTone", 0);
+            List<String> l = new ArrayList<>();
+            for (int i = 1; i < c.length; i++) l.add(tone > 0 && skinOk.contains(c[i]) ? withTone(c[i], tone) : c[i]);
+            list = l;
         }
+        final boolean isKao = kao;
         if (list.isEmpty()) {
             TextView t = label("还没用过 emoji，用多几个这里就会排出你最常用的");
             t.setGravity(Gravity.CENTER);
             panelBox.addView(t, new LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f));
         } else {
             GridView g = new GridView(this);
-            g.setNumColumns(8);
+            g.setNumColumns(isKao ? 3 : 8);
             g.setAdapter(new BaseAdapter() {
                 @Override public int getCount() { return list.size(); }
                 @Override public Object getItem(int p) { return list.get(p); }
@@ -2328,7 +2393,9 @@ public class FeitieIME extends InputMethodService {
                 @Override public View getView(int p, View cv, ViewGroup parent) {
                     TextView t = cv instanceof TextView ? (TextView) cv : new TextView(FeitieIME.this);
                     t.setText(list.get(p));
-                    t.setTextSize(TypedValue.COMPLEX_UNIT_SP, 26);
+                    t.setTextSize(TypedValue.COMPLEX_UNIT_SP, isKao ? 15 : 26);
+                    t.setTextColor(cText);
+                    t.setSingleLine(true);
                     t.setGravity(Gravity.CENTER);
                     t.setLayoutParams(new AbsListView.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(44)));
                     return t;
@@ -2339,6 +2406,19 @@ public class FeitieIME extends InputMethodService {
                 String e = list.get(p);
                 out(e);
                 usedEmoji(e);
+            });
+            g.setOnItemLongClickListener((parent, v, p, id) -> {
+                String e = list.get(p);
+                String base = e;
+                for (int i = 1; i < TONES.length; i++) base = base.replace(TONES[i], "");
+                if (!skinOk.contains(base)) {
+                    // 存过的可能少了 FE0F：再找一次
+                    for (String x : skinOk) if (x.replace("\uFE0F", "").equals(base.replace("\uFE0F", ""))) { base = x; break; }
+                }
+                if (!skinOk.contains(base)) return false;
+                tap();
+                skinPopup(v, base);
+                return true;
             });
             panelBox.addView(g, new LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f));
         }
@@ -2914,14 +2994,32 @@ public class FeitieIME extends InputMethodService {
         return f;
     }
 
-    private RippleDrawable ripple(int color, int radius) {
+    /** 按键背景：按下去马上变深一点，放开马上恢复（不要扩散的波纹，看起来比较快） */
+    private Drawable ripple(int color, int radius) {
         GradientDrawable bg = new GradientDrawable();
         bg.setColor(color);
         bg.setCornerRadius(radius);
-        GradientDrawable mask = new GradientDrawable();
-        mask.setColor(0xFFFFFFFF);
-        mask.setCornerRadius(radius);
-        return new RippleDrawable(ColorStateList.valueOf(dark ? 0x33FFFFFF : 0x22000000), bg, mask);
+        GradientDrawable on = new GradientDrawable();
+        on.setColor(pressedOf(color));
+        on.setCornerRadius(radius);
+        android.graphics.drawable.StateListDrawable d = new android.graphics.drawable.StateListDrawable();
+        d.addState(new int[]{android.R.attr.state_pressed}, on);
+        d.addState(new int[]{}, bg);
+        d.setEnterFadeDuration(0);
+        d.setExitFadeDuration(0);
+        return d;
+    }
+
+    /** 按下去的颜色：在原本颜色上盖一层黑（暗色主题盖白） */
+    private int pressedOf(int color) {
+        int a = Color.alpha(color);
+        if (a < 20) return dark ? 0x33FFFFFF : 0x1F000000;   // 透明的按钮
+        float k = 0.16f;
+        int t = dark ? 255 : 0;
+        int r = (int) (Color.red(color) + (t - Color.red(color)) * k);
+        int g = (int) (Color.green(color) + (t - Color.green(color)) * k);
+        int b = (int) (Color.blue(color) + (t - Color.blue(color)) * k);
+        return Color.argb(Math.min(255, a + 40), r, g, b);
     }
 
     private void openSettings() {
