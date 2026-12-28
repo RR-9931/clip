@@ -499,6 +499,8 @@ public class FeitieIME extends InputMethodService {
         cands = new ArrayList<>();
         preds = new ArrayList<>();
         predPrev = null;
+        clipSel = false;
+        selIds.clear();
         searchMode = false;
         searchBuf.setLength(0);
         shift = 0;
@@ -979,7 +981,25 @@ public class FeitieIME extends InputMethodService {
     }
 
     /** 云剪贴板面板：按进来才看到 */
+    // 剪贴板多选
+    private boolean clipSel = false;
+    private final java.util.LinkedHashSet<Long> selIds = new java.util.LinkedHashSet<>();
+
     private void buildClip() {
+        if (cloud.ready() && !items.isEmpty()) {
+            LinearLayout top = hbox();
+            top.setPadding(dp(6), dp(2), dp(6), dp(2));
+            top.setGravity(Gravity.CENTER_VERTICAL);
+            TextView tl = label(clipSel ? (selIds.isEmpty() ? "点卡片勾选（可以选好几张图）" : "选了 " + selIds.size() + " 个") : "");
+            top.addView(tl, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
+            top.addView(chip(clipSel ? "取消" : "☑ 多选", clipSel, v -> {
+                tap();
+                clipSel = !clipSel;
+                selIds.clear();
+                renderPanel();
+            }, null), new LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, dp(34)));
+            panelBox.addView(top);
+        }
         ScrollView sv = new ScrollView(this);
         LinearLayout col = new LinearLayout(this);
         col.setOrientation(LinearLayout.VERTICAL);
@@ -1009,16 +1029,25 @@ public class FeitieIME extends InputMethodService {
             LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
             lp.setMargins(dp(4), dp(3), dp(4), dp(3));
             t.setLayoutParams(lp);
+            final boolean on = selIds.contains(it.id);
+            if (clipSel && on) t.setText("✓ " + t.getText());
             t.setOnClickListener(v -> {
                 tap();
+                if (clipSel) {
+                    if (it.isFile()) { Toast.makeText(this, "文件不能多选，点一下就存到下载", Toast.LENGTH_SHORT).show(); return; }
+                    if (!selIds.remove(it.id)) selIds.add(it.id);
+                    renderPanel();
+                    return;
+                }
                 if (it.isFile()) getFile(it, false);
                 else if (it.isImage()) fetchImage(it, false); else out(it.content);
             });
+            if (clipSel && on) t.setBackground(ripple(KbTheme.alpha(cAcc, 40), dp(12)));
             if (it.isImage()) {
                 // 图片：左边直接放缩图，右边大小、谁发的
                 LinearLayout wrap = hbox();
                 wrap.setLayoutParams(t.getLayoutParams());
-                wrap.setBackground(ripple(cKey, dp(12)));
+                wrap.setBackground(ripple(clipSel && on ? KbTheme.alpha(cAcc, 40) : cKey, dp(12)));
                 wrap.setPadding(dp(6), dp(6), 0, dp(6));
                 wrap.setGravity(Gravity.CENTER_VERTICAL);
                 ImageView iv = Thumbs.view(this, dp(8), KbTheme.alpha(cText, 20));
@@ -1038,7 +1067,7 @@ public class FeitieIME extends InputMethodService {
                 LinearLayout wrap = new LinearLayout(this);
                 wrap.setOrientation(LinearLayout.VERTICAL);
                 wrap.setLayoutParams(t.getLayoutParams());
-                wrap.setBackground(ripple(cKey, dp(12)));
+                wrap.setBackground(ripple(clipSel && on ? KbTheme.alpha(cAcc, 40) : cKey, dp(12)));
                 t.setBackground(ripple(0x00000000, dp(12)));
                 t.setLayoutParams(new LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT));
                 wrap.addView(t);
@@ -1054,6 +1083,7 @@ public class FeitieIME extends InputMethodService {
                 t.setTag(wrap);
             }
             t.setOnLongClickListener(v -> {
+                if (clipSel) return false;
                 if (it.isFile()) getFile(it, true);
                 else if (it.isImage()) fetchImage(it, true);
                 else { putLocalClip(it.content); Toast.makeText(this, "放进手机剪贴板了", Toast.LENGTH_SHORT).show(); }
@@ -1062,7 +1092,103 @@ public class FeitieIME extends InputMethodService {
             col.addView(t.getTag() instanceof View ? (View) t.getTag() : t);
         }
         panelBox.addView(sv, new LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f));
+        if (clipSel) {
+            LinearLayout br = hbox();
+            br.setPadding(dp(4), dp(2), dp(4), dp(2));
+            int imgs = 0;
+            for (Cloud.Item x : items) if (selIds.contains(x.id) && x.isImage()) imgs++;
+            final int nImg = imgs;
+            TextView paste = chip(selIds.isEmpty() ? "贴上" : "贴上 " + selIds.size() + " 个", true, v -> { tap(); pasteSelected(false); }, null);
+            br.addView(paste, new LinearLayout.LayoutParams(0, dp(40), 1f));
+            if (nImg > 0) {
+                TextView share = chip("分享 " + nImg + " 张图…", false, v -> { tap(); pasteSelected(true); }, null);
+                LinearLayout.LayoutParams slp = new LinearLayout.LayoutParams(0, dp(40), 1f);
+                slp.setMargins(dp(6), 0, 0, 0);
+                br.addView(share, slp);
+            }
+            panelBox.addView(br);
+            return;
+        }
         panelBox.addView(bottomRow(label("点 = 贴上 · 长按 = 放进剪贴板 / 存相册 · 文件点 = 存到下载")));
+    }
+
+    /**
+     * 多选的一起贴：文字先（一行一个），图片一张一张打进去。
+     * share = 用分享菜单一次给 WhatsApp / Telegram 等（几乎每个 app 都收）。
+     */
+    private void pasteSelected(boolean share) {
+        if (selIds.isEmpty()) { Toast.makeText(this, "先点卡片勾选", Toast.LENGTH_SHORT).show(); return; }
+        final List<Cloud.Item> pick = new ArrayList<>();
+        for (Long id : selIds) for (Cloud.Item x : items) if (x.id == id) { pick.add(x); break; }
+        clipSel = false;
+        selIds.clear();
+        StringBuilder txt = new StringBuilder();
+        final List<Cloud.Item> imgs = new ArrayList<>();
+        for (Cloud.Item x : pick) {
+            if (x.isImage()) imgs.add(x);
+            else if (x.isText()) { if (txt.length() > 0) txt.append('\n'); txt.append(x.content); }
+        }
+        if (!share && txt.length() > 0) out(txt.toString());
+        panel = P_KEYS;
+        renderAll();
+        if (imgs.isEmpty()) return;
+        setStatus("图片下载中… 0/" + imgs.size(), false);
+        bg.execute(() -> {
+            final List<File> fs = new ArrayList<>();
+            final List<String> mimes = new ArrayList<>();
+            try {
+                for (Cloud.Item it : imgs) {
+                    Object[] r = cloud.blob(it.id);
+                    String mime = (String) r[0];
+                    fs.add(Img.shareFile(this, "img" + it.id + "." + Img.ext(mime), (byte[]) r[1]));
+                    mimes.add(mime);
+                    final int n = fs.size();
+                    main.post(() -> setStatus("图片下载中… " + n + "/" + imgs.size(), false));
+                }
+            } catch (Exception e) {
+                main.post(() -> setStatus("✗ 图片：" + e.getMessage(), true));
+                return;
+            }
+            main.post(() -> {
+                if (share) { shareImages(fs); return; }
+                insertSeq(fs, mimes, 0);
+            });
+        });
+    }
+
+    /** 一张一张 commitContent；第一张就不收 → 改放剪贴板，提示用分享 */
+    private void insertSeq(List<File> fs, List<String> mimes, int i) {
+        if (i >= fs.size()) { setStatus("✓ 贴了 " + fs.size() + " 张图", false); return; }
+        if (!insertContent(fs.get(i), mimes.get(i), null)) {
+            try {
+                ClipData cd = ClipData.newUri(getContentResolver(), "飞贴图片", Img.uriOf(fs.get(i)));
+                for (int k = i + 1; k < fs.size(); k++) cd.addItem(new ClipData.Item(Img.uriOf(fs.get(k))));
+                cloud.setLastLocal("img:" + Img.uriOf(fs.get(i)));
+                cm.setPrimaryClip(cd);
+            } catch (Exception ignored) { }
+            Toast.makeText(this, "这个 app 不收键盘图片 → 用多选里的「分享」比较稳（已放进剪贴板）", Toast.LENGTH_LONG).show();
+            setStatus("● 已同步 · " + cloud.device(), false);
+            return;
+        }
+        main.postDelayed(() -> insertSeq(fs, mimes, i + 1), 450);
+    }
+
+    /** 分享菜单：一次把几张图交给别的 app */
+    private void shareImages(List<File> fs) {
+        ArrayList<Uri> us = new ArrayList<>();
+        for (File f : fs) us.add(Img.uriOf(f));
+        Intent si = new Intent(us.size() == 1 ? Intent.ACTION_SEND : Intent.ACTION_SEND_MULTIPLE);
+        si.setType("image/*");
+        if (us.size() == 1) si.putExtra(Intent.EXTRA_STREAM, us.get(0));
+        else si.putParcelableArrayListExtra(Intent.EXTRA_STREAM, us);
+        ClipData cd = ClipData.newUri(getContentResolver(), "飞贴图片", us.get(0));
+        for (int k = 1; k < us.size(); k++) cd.addItem(new ClipData.Item(us.get(k)));
+        si.setClipData(cd);
+        si.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
+        Intent ch = Intent.createChooser(si, "把 " + us.size() + " 张图发到…");
+        ch.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_GRANT_READ_URI_PERMISSION);
+        try { startActivity(ch); setStatus("● 已同步 · " + cloud.device(), false); }
+        catch (Exception e) { setStatus("✗ 分享不了：" + e.getMessage(), true); }
     }
 
     /** 打拼音时的候选条：格子只做一次，之后只换字 */
