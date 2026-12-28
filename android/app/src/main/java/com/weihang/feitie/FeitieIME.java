@@ -119,6 +119,12 @@ public class FeitieIME extends InputMethodService {
     private final List<String[]> lockStack = new ArrayList<>();   // 9 键左栏选的拼音 {选之前, 选之后}     // 按键之间的缝、键盘两边留白（dp）
     private String[] calc = null;            // 光标前的算式 {算式, 答案, 有没有=}
     private String calcDismissed = "";
+    // 飞键记账：光标前那行是「午餐 15」→ 导航条问要不要记进钱簿
+    private Money.Hit money = null;
+    private int moneyStep = 0;                // 0 问要不要记 · 1 选户口 · 2 记好了
+    private String moneyDone = "", moneyDoneId = "", moneyAccName = "";
+    private boolean secretField = false;
+    private List<Money.Acc> moneyAccs = null;
     private int symCat = 0;
     private LinearLayout longPop;            // 长按「，」「。」跳出来的那排
     private int longSel = 0;
@@ -498,10 +504,17 @@ public class FeitieIME extends InputMethodService {
         shift = 0;
         layer = 0;
         int cls = info.inputType & InputType.TYPE_MASK_CLASS;
+        int var = info.inputType & InputType.TYPE_MASK_VARIATION;
+        secretField = cls == InputType.TYPE_CLASS_TEXT && (var == InputType.TYPE_TEXT_VARIATION_PASSWORD
+                || var == InputType.TYPE_TEXT_VARIATION_VISIBLE_PASSWORD || var == InputType.TYPE_TEXT_VARIATION_WEB_PASSWORD)
+                || cls == InputType.TYPE_CLASS_NUMBER && var == InputType.TYPE_NUMBER_VARIATION_PASSWORD
+                || (info.imeOptions & EditorInfo.IME_FLAG_NO_PERSONALIZED_LEARNING) != 0;
+        money = null; moneyStep = 0; moneyDone = ""; moneyAccs = null;
         if (cls == InputType.TYPE_CLASS_NUMBER || cls == InputType.TYPE_CLASS_PHONE) layer = 1;
         if (panel == P_MORE || panel == P_TRANS || panel == P_CLIP) panel = P_KEYS;
         if (frame != null) renderAll();
         visible = true;
+        moneySync(false);
         onLocalClipChanged();
         main.removeCallbacks(poller);
         pull(true);
@@ -522,7 +535,9 @@ public class FeitieIME extends InputMethodService {
         super.onUpdateSelection(oss, ose, nss, nse, cs, ce);
         main.removeCallbacks(calcCheck);
         if (comp.length() > 0 || searchMode || nss != nse) {
-            if (calc != null) { calc = null; if (comp.length() == 0 && !searchMode) renderStrip(); }
+            boolean had = calc != null || money != null;
+            calc = null; money = null; moneyStep = 0;
+            if (had && comp.length() == 0 && !searchMode) renderStrip();
             return;
         }
         if (predPrev != null && System.currentTimeMillis() - predAt > 400 && (oss != nss)) clearPreds();
@@ -538,8 +553,130 @@ public class FeitieIME extends InputMethodService {
         if (r != null && (r[0] + "=" + r[1]).equals(calcDismissed)) r = null;
         boolean changed = !Arrays.equals(r, calc);
         calc = r;
+        if (moneyCheck(r != null ? null : b)) changed = true;
         if (changed) renderStrip();
     };
+
+    // ---------- 飞键记账 ----------
+    /** 回传画面要不要重画 */
+    private boolean moneyCheck(CharSequence b) {
+        Money.Hit h = b == null || secretField || !cloud.ready() || !sp.getBoolean("moneyOn", true) ? null : Money.parse(b.toString(), moneyAccs());
+        if (h != null && h.raw.equals(moneyDone)) {           // 刚记完、那句还在 → 留着「已记」
+            if (moneyStep == 2) return false;
+            h = null;
+        }
+        if (h == null) {
+            if (money == null) return false;
+            money = null; moneyStep = 0;
+            return true;
+        }
+        if (money != null && money.raw.equals(h.raw)) return false;
+        money = h; moneyStep = 0;
+        return true;
+    }
+
+    private List<Money.Acc> moneyAccs() {
+        if (moneyAccs != null) return moneyAccs;
+        List<Money.Acc> l = new ArrayList<>();
+        try {
+            org.json.JSONArray a = new org.json.JSONArray(sp.getString("mbAccs", "[]"));
+            for (int i = 0; i < a.length(); i++) {
+                org.json.JSONObject o = a.getJSONObject(i);
+                l.add(new Money.Acc(o.getString("id"), o.getString("n"), o.optString("e", "")));
+            }
+        } catch (Exception ignored) { }
+        return moneyAccs = l;
+    }
+
+    /** 上次买同样东西用的户口排第一（只换位置，不会自己选） */
+    private List<Money.Acc> moneySorted(String note) {
+        List<Money.Acc> l = new ArrayList<>(moneyAccs());
+        try {
+            String last = new org.json.JSONObject(sp.getString("mbHist", "{}")).optString(note.toLowerCase(java.util.Locale.ROOT), "");
+            for (int i = 0; i < l.size(); i++) if (l.get(i).id.equals(last)) { l.add(0, l.remove(i)); break; }
+        } catch (Exception ignored) { }
+        return l;
+    }
+
+    private void moneySave(Money.Acc acc) {
+        final Money.Hit h = money;
+        if (h == null) return;
+        long now = System.currentTimeMillis();
+        String id = Long.toString(now, 36) + Integer.toString(1296 + new java.util.Random().nextInt(44000), 36);
+        try {
+            org.json.JSONObject o = new org.json.JSONObject();
+            o.put("id", id); o.put("n", h.note); o.put("a", h.sen); o.put("acc", acc.id); o.put("t", now);
+            o.put("d", new java.text.SimpleDateFormat("yyyy-MM-dd", java.util.Locale.ROOT).format(new java.util.Date(now)));
+            MoneyBox.add(sp, o);
+            org.json.JSONObject hist = new org.json.JSONObject(sp.getString("mbHist", "{}"));
+            if (hist.length() > 300) hist = new org.json.JSONObject();
+            hist.put(h.note.toLowerCase(java.util.Locale.ROOT), acc.id);
+            sp.edit().putString("mbHist", hist.toString()).apply();
+        } catch (Exception e) { return; }
+        moneyDone = h.raw; moneyDoneId = id; moneyAccName = acc.name; moneyStep = 2;
+        renderStrip();
+        moneySync(true);
+        final String mine = id;
+        main.postDelayed(() -> { if (moneyStep == 2 && mine.equals(moneyDoneId)) moneyClose(); }, 9000);
+    }
+
+    private void moneyClose() {
+        money = null; moneyStep = 0;
+        if (comp.length() == 0 && !searchMode) renderStrip();
+    }
+
+    /** 送出还没送的，顺便拿最新的户口名单 */
+    private void moneySync(boolean now) {
+        if (!cloud.ready() || !sp.getBoolean("moneyOn", true)) return;
+        if (!now && !MoneyBox.dirty(sp) && System.currentTimeMillis() - sp.getLong("mbAt", 0) < 5 * 60000L) return;
+        bg.execute(() -> {
+            try {
+                MoneyBox.flush(cloud, sp);
+                if (System.currentTimeMillis() - sp.getLong("mbAt", 0) > 5 * 60000L) {
+                    String v = cloud.kvGet("mbaccs");
+                    sp.edit().putString("mbAccs", v == null ? "[]" : v).putLong("mbAt", System.currentTimeMillis()).apply();
+                    main.post(() -> moneyAccs = null);
+                }
+            } catch (Exception ignored) { }     // 没网络：留着，下次开键盘再送
+        });
+    }
+
+    private void moneyStrip() {
+        final Money.Hit h = money;
+        HorizontalScrollView hs = new HorizontalScrollView(this);
+        hs.setHorizontalScrollBarEnabled(false);
+        LinearLayout row = hbox();
+        row.setPadding(dp(2), 0, dp(2), 0);
+        hs.addView(row);
+        if (moneyStep == 2) {
+            row.addView(label("✓ 已记 " + Money.rm(h.sen) + " · " + moneyAccName));
+            row.addView(chip("清掉这句", true, v -> {
+                InputConnection ic = getCurrentInputConnection();
+                CharSequence b = ic == null ? null : ic.getTextBeforeCursor(80, 0);
+                if (b != null && b.toString().endsWith(h.raw)) ic.deleteSurroundingText(h.raw.length(), 0);
+                moneyDone = "";
+                moneyClose();
+            }, null));
+            row.addView(chip("撤销", false, v -> {
+                MoneyBox.undo(sp, moneyDoneId);
+                moneySync(true);
+                moneyDone = ""; moneyStep = 1;      // 回去重选户口，不要就按 ✕
+                renderStrip();
+            }, null));
+        } else if (moneyStep == 1) {
+            for (final Money.Acc a : moneySorted(h.note))
+                row.addView(chip((a.emoji + " " + a.name).trim(), false, v -> moneySave(a), null));
+        } else {
+            final boolean known = h.acc != null;
+            row.addView(chip("💰 " + h.note + " " + Money.rm(h.sen) + (known ? " · " + h.acc.name + " · 记进钱簿" : " · 记进钱簿"), true, v -> {
+                if (known) moneySave(h.acc);
+                else { moneyStep = 1; renderStrip(); }
+            }, null));
+        }
+        stripBox.addView(hs, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.MATCH_PARENT, 1f));
+        stripBox.addView(iconBtn(R.drawable.ic_close, false, false, 20, v -> { moneyDone = h.raw; moneyClose(); }, null),
+                new LinearLayout.LayoutParams(dp(44), dp(40)));
+    }
 
     @Override public void onFinishInput() {
         super.onFinishInput();
@@ -683,6 +820,7 @@ public class FeitieIME extends InputMethodService {
             return;
         }
         stripBox.removeAllViews();
+        if (money != null) { moneyStrip(); return; }
         // 下一个词联想（刚打完中文）
         if (!preds.isEmpty() && bubble == null) {
             HorizontalScrollView ps = new HorizontalScrollView(this);
