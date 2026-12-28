@@ -193,7 +193,7 @@ code{background:var(--bg);border:1px solid var(--line);border-radius:6px;padding
 # 开机自动跑：Win+R → 输入 shell:startup → 把这个文件放进去。
 # 纪录在 %APPDATA%\feitie\log.txt
 
-VERSION = "3.4"            # log 里会写这个版本号
+VERSION = "3.5"            # log 里会写这个版本号
 PAIR = "__PAIR__"          # 网页「设定」里下载的版本会自动填好
 DEVICE = "__DEV__"         # 这台电脑在列表里显示的名字
 
@@ -764,14 +764,20 @@ def save_file(cloud, it):
     return path
 
 
-def save_and_set_image(cloud, clip, it):
-    """下载云端图片 → 存到 图片\\飞贴 → 放进电脑剪贴板。回传存的路径"""
+def save_image_file(cloud, it):
+    """下载云端图片 → 存到 图片\\飞贴。回传路径"""
     mime, data = cloud.blob(it["id"])
     ext = {"image/png": "png", "image/gif": "gif", "image/webp": "webp"}.get(mime, "jpg")
     os.makedirs(PIC_DIR, exist_ok=True)
     path = os.path.join(PIC_DIR, f"feitie_{it['id']}.{ext}")
     with open(path, "wb") as f:
         f.write(data)
+    return path
+
+
+def save_and_set_image(cloud, clip, it):
+    """下载云端图片 → 存到 图片\\飞贴 → 放进电脑剪贴板。回传存的路径"""
+    path = save_image_file(cloud, it)
     clip.set_image(path)
     return path
 
@@ -919,8 +925,10 @@ class Popup:
     MAX_H = 560
     TABS = (("all", "全部"), ("text", "文字"), ("image", "图片"), ("file", "文件"))
 
-    def __init__(self, tk, root, sh, device, on_pick, dark=False, on_files=None, clip_files=None, thumbs=None):
+    def __init__(self, tk, root, sh, device, on_pick, dark=False, on_files=None, clip_files=None, thumbs=None, on_pick_many=None):
         self.tk, self.root, self.sh, self.device, self.on_pick = tk, root, sh, device, on_pick
+        self.on_pick_many = on_pick_many
+        self.marked = []       # 多选：勾了哪几条（照勾的顺序）
         self.thumbs = thumbs
         self.photos = {}       # id → PhotoImage（要留着，不然 Tk 会把图清掉）
         self.waiting = False
@@ -999,6 +1007,7 @@ class Popup:
         with self.sh.lock:
             self.all = list(self.sh.recent)
         self.query, self.tab, self.sel, self.hover = "", "all", 0, -1
+        self.marked = []
         try:
             self.copied = [p for p in self.clip_files() if os.path.isfile(p)] if self.on_files else []
         except Exception:
@@ -1043,6 +1052,7 @@ class Popup:
         self.cv.bind("<Motion>", self._motion)
         self.cv.bind("<Leave>", lambda e: self._set_hover(-1))
         self.cv.bind("<Button-1>", self._click)
+        self.cv.bind("<Control-Button-1>", self._ctrl_click)
         self.cv.bind("<MouseWheel>", lambda e: self.cv.yview_scroll(-1 if e.delta > 0 else 1, "units"))
         self.cv.bind("<Button-4>", lambda e: self.cv.yview_scroll(-1, "units"))
         self.cv.bind("<Button-5>", lambda e: self.cv.yview_scroll(1, "units"))
@@ -1062,7 +1072,7 @@ class Popup:
                     nm = nm[:16] + "…"
                 pill(f"📎 发送 {nm}", lambda: self._files(self.copied), True)
             pill("📂 选文件…", lambda: self._files(None), False)
-        tk.Label(foot, text="Enter 贴上 · Esc 关", bg=c["bg"], fg=c["ink2"], font=self.f_meta).pack(side="right")
+        tk.Label(foot, text="Ctrl+点 / 空格 多选 · Enter 贴上 · Esc 关", bg=c["bg"], fg=c["ink2"], font=self.f_meta).pack(side="right")
         if self.on_files:
             tk.Label(box, text=("Ctrl+Enter 发送 copy 的文件 · " if self.copied else "在文件夹 Ctrl+C 文件再打开这里就能发 · ") + "Ctrl+O 选文件",
                      bg=c["bg"], fg=c["ink2"], font=self.f_meta).pack(fill="x", padx=16, pady=(0, 10), anchor="w")
@@ -1071,7 +1081,7 @@ class Popup:
         top.bind("<Escape>", lambda e: self.hide())
         top.bind("<Up>", lambda e: self._move(-1))
         top.bind("<Down>", lambda e: self._move(1))
-        top.bind("<Return>", lambda e: self._pick(self.sel))
+        top.bind("<Return>", lambda e: self._enter())
         top.bind("<Tab>", lambda e: self._cycle_tab())
         top.bind("<BackSpace>", lambda e: self._set_query(self.query[:-1]))
         top.bind("<Key>", self._key)
@@ -1143,10 +1153,15 @@ class Popup:
             h = 14 + lh * len(body) + ih + 6 + self.f_meta.metrics("linespace") + 12
             x0, y0, x1, y1 = 12, y, W - 12, y + h
             on, hov = i == self.sel, i == self.hover
-            bg = c["hi"] if on else c["hov"] if hov else c["card"]
-            self._round(cv, x0, y0, x1, y1, 12, fill=bg, outline=c["acc"] if on else c["line"], width=1)
-            # 号码
-            if i < 9:
+            mk = it["id"] in self.marked
+            bg = c["hi"] if (on or mk) else c["hov"] if hov else c["card"]
+            self._round(cv, x0, y0, x1, y1, 12, fill=bg, outline=c["acc"] if (on or mk) else c["line"], width=2 if mk else 1)
+            # 号码（勾了的变 ✓ 和第几个）
+            if mk:
+                cx, cy = x0 + 22, y0 + 14 + lh // 2
+                cv.create_oval(cx - 11, cy - 11, cx + 11, cy + 11, fill=c["acc"], outline="")
+                cv.create_text(cx, cy, text="✓", fill="#FFFFFF", font=self.f_num)
+            elif i < 9:
                 cx, cy = x0 + 22, y0 + 14 + lh // 2
                 cv.create_oval(cx - 11, cy - 11, cx + 11, cy + 11, fill=c["acc"] if on else c["acc2"], outline="")
                 cv.create_text(cx, cy, text=str(i + 1), fill="#FFFFFF" if on else c["acc"], font=self.f_num)
@@ -1181,7 +1196,10 @@ class Popup:
             self.top.update_idletasks()
             self.top.geometry(f"{self.W}x{self.top.winfo_reqheight()}+{self.top.winfo_x()}+{self.top.winfo_y()}")
         n = len(self.all)
-        self.l_count.configure(text=f"{len(self.items)} / {n} 条" if len(self.items) != n else f"{n} 条")
+        if self.marked:
+            self.l_count.configure(text=f"已选 {len(self.marked)} 个 · Enter 一起贴", fg=c["acc"])
+        else:
+            self.l_count.configure(text=f"{len(self.items)} / {n} 条" if len(self.items) != n else f"{n} 条", fg=c["ink2"])
 
     def _photo(self, it):
         """拿这张图的小图；还没好就叫背景去做，等一下自己重画"""
@@ -1246,9 +1264,40 @@ class Popup:
             self._render()
 
     def _click(self, e):
+        if e.state & 0x4:
+            return
         i = self._at(e)
         if i >= 0:
-            self._pick(i)
+            if self.marked:        # 多选中：一般点也是勾 / 取消
+                self._toggle(i)
+            else:
+                self._pick(i)
+
+    def _ctrl_click(self, e):
+        i = self._at(e)
+        if i >= 0:
+            self._toggle(i)
+        return "break"
+
+    def _toggle(self, i):
+        if not (0 <= i < len(self.items)) or self.on_pick_many is None:
+            return
+        it = self.items[i]
+        if it["id"] in self.marked:
+            self.marked.remove(it["id"])
+        else:
+            self.marked.append(it["id"])
+        self.sel = i
+        self._render()
+
+    def _enter(self):
+        if self.marked:
+            byid = {x["id"]: x for x in self.all}
+            pick = [byid[i] for i in self.marked if i in byid]
+            self.hide()
+            self.on_pick_many(pick)
+        else:
+            self._pick(self.sel)
 
     def _move(self, d):
         if self.items:
@@ -1264,6 +1313,9 @@ class Popup:
             return
         if ch.isdigit() and ch != "0":
             self._pick(int(ch) - 1)
+            return "break"
+        if ch == " " and not self.query and self.on_pick_many is not None:
+            self._toggle(self.sel)
             return "break"
         if ch.isprintable():
             self._set_query(self.query + ch)
@@ -1376,6 +1428,53 @@ def popup_main(win, cloud, sh):
             root.after(120, win.paste)
         log("⇢ 贴上", it.get("device"), repr(content[:40]))
 
+    def pick_many(its):
+        """多选一起贴：文字先（一行一条），图片 / 文件变成文件一起贴（WhatsApp、Telegram、文件夹都收）"""
+        target = state["target"]
+        texts = [x["content"] for x in its if (x.get("kind") or "text") == "text"]
+        media = [x for x in its if x.get("kind") in ("image", "file")]
+
+        def work():
+            try:
+                if texts:
+                    t = "\n".join(texts)
+                    with sh.lock:
+                        sh.last_text = t
+                    win.set(t)
+                    with sh.lock:
+                        sh.last_seq = win.seq()
+                    q.put(("paste", target))
+                    if media:
+                        time.sleep(0.8)
+                if not media:
+                    log("⇢ 贴上", len(texts), "条文字")
+                    return
+                if len(media) == 1 and media[0].get("kind") == "image":
+                    with sh.lock:
+                        sh.last_text = None
+                    save_and_set_image(cloud, win, media[0])
+                    with sh.lock:
+                        sh.last_seq = win.seq()
+                        sh.last_img = win.image_hash()
+                    q.put(("paste", target))
+                    return
+                paths = []
+                for i, x in enumerate(media):
+                    q.put(("note", f"⬇ 下载中 {i + 1}/{len(media)} …"))
+                    paths.append(save_image_file(cloud, x) if x.get("kind") == "image" else save_file(cloud, x))
+                with sh.lock:
+                    sh.last_text = None
+                win.set_files(paths)
+                with sh.lock:
+                    sh.last_seq = win.seq()
+                q.put(("note", f"✓ {len(paths)} 个一起贴上（也可以去文件夹 Ctrl+V）"))
+                q.put(("paste", target))
+                log("⇢ 贴上", len(paths), "个图片/文件")
+            except Exception as e:
+                q.put(("note", "✗ 贴不到：" + str(e)))
+                log("✗ 多选贴不到：", e)
+        threading.Thread(target=work, daemon=True).start()
+
     def send_files(paths):
         if paths is None:
             from tkinter import filedialog
@@ -1437,7 +1536,7 @@ def popup_main(win, cloud, sh):
             time.sleep(8)
     threading.Thread(target=prefetch, daemon=True).start()
 
-    pop = Popup(tk, root, sh, cloud.device, pick, win.dark_mode(), on_files=send_files, clip_files=win.get_files, thumbs=thumbs)
+    pop = Popup(tk, root, sh, cloud.device, pick, win.dark_mode(), on_files=send_files, clip_files=win.get_files, thumbs=thumbs, on_pick_many=pick_many)
 
     def poll():
         try:
