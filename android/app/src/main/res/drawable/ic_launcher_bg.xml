@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- 飞键图标的底色：左下深蓝 → 右上浅蓝 -->
+<shape xmlns:android="http://schemas.android.com/apk/res/android" android:shape="rectangle">
+    <gradient android:angle="45" android:startColor="#0161ED" android:endColor="#3DA5FD" android:type="linear" />
+</shape>
