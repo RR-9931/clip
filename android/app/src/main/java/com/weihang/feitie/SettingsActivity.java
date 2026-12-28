@@ -326,6 +326,8 @@ public class SettingsActivity extends Activity {
         c3.addView(row("🔒", 0xFF475569, "隐私与保留", (sp.getBoolean("noSecret", true) ? "不传验证码 / 密码" : "什么都传")
                 + " · " + keepName(sp.getInt("keepDays", 0)), v -> push(this::privacyPage)));
         c3.addView(divider());
+        c3.addView(row("💰", 0xFF1F9D6B, "飞键记账", !sp.getBoolean("moneyOn", true) ? "没开" : sp.getString("mbAccs", "[]").length() > 4 ? "开着，连到钱簿了" : "还没连到钱簿", v -> push(this::moneyPage)));
+        c3.addView(divider());
         c3.addView(row("🎞️", 0xFF6B7280, "GIF", cloud.giphyKey().isEmpty() ? "还没设定 key" : "已设定 ✓", v -> push(this::gifPage)));
         body.addView(c3);
 
@@ -667,6 +669,17 @@ public class SettingsActivity extends Activity {
         return d <= 0 ? "永久保留" : "只留 " + d + " 天";
     }
 
+    private View moneyPage() {
+        LinearLayout[] o = new LinearLayout[1];
+        View pg = page("飞键记账", true, o);
+        LinearLayout body = o[0];
+        LinearLayout c = card();
+        c.addView(switchRow("打「午餐 15」就问要不要记", "按了、选了户口才会送去钱簿。密码栏不看，没按的什么都不存", "moneyOn", true));
+        body.addView(c);
+        body.addView(note("第一次用：打开钱簿 → 设定 → 飞键记账，贴同一个配对码。\n\n可以这样打：午餐 15、午餐 15.50 tng（后面加户口名就不用再选）、RM15 午餐。\n\n记错了马上按「撤销」。"));
+        return pg;
+    }
+
     private View privacyPage() {
         LinearLayout[] o = new LinearLayout[1];
         View pg = page("隐私与保留", true, o);
@@ -899,6 +912,7 @@ public class SettingsActivity extends Activity {
                 {"更多标点", "?123 那页按「更多」：常用 / 中文 / 英文 / 数学 / 符号 / 单位，常用的会排最前面。长按「，」「。」跳出一排标点，手指滑过去放开就打出来。"},
                 {"9 键选拼音", "左边那栏点了拼音，发现选错 → 按删除就取消那次选择，数字会回来。"},
                 {"计算器", "打一串算式（12*3+5、RM 1,200 × 15%、200+10%），导航条会冒出「= 答案」，点一下就补在后面，原本的算式留着。按 ✕ 就不理它。"},
+                {"记账", "打「午餐 15」，导航条会问要不要记进钱簿，点了选户口就好。后面加户口名（午餐 15 tng）就不用选。先去钱簿 → 设定 → 飞键记账连一次。"},
                 {"常用的越来越前", "选得越多的字、emoji、英文词、标点越靠前；分开选的词会自己记住。"}};
         for (String[] t : tips) {
             LinearLayout c = card();
