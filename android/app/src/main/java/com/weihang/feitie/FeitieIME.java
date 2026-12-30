@@ -513,7 +513,8 @@ public class FeitieIME extends InputMethodService {
                 || (info.imeOptions & EditorInfo.IME_FLAG_NO_PERSONALIZED_LEARNING) != 0;
         money = null; moneyStep = 0; moneyDone = ""; moneyAccs = null;
         if (cls == InputType.TYPE_CLASS_NUMBER || cls == InputType.TYPE_CLASS_PHONE) layer = 1;
-        if (panel == P_MORE || panel == P_TRANS || panel == P_CLIP) panel = P_KEYS;
+        // 打开键盘一律先给键盘；只有同一个框刚送出（例如连发 emoji）才留在原来那页
+        if (!(restarting && sameField) || panel == P_MORE || panel == P_TRANS || panel == P_CLIP) panel = P_KEYS;
         if (frame != null) renderAll();
         visible = true;
         moneySync(false);
