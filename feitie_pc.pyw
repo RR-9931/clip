@@ -8,7 +8,7 @@
 # 开机自动跑：Win+R → 输入 shell:startup → 把这个文件放进去。
 # 纪录在 %APPDATA%\feitie\log.txt
 
-VERSION = "3.5"            # log 里会写这个版本号
+VERSION = "3.6"            # log 里会写这个版本号
 PAIR = "__PAIR__"          # 网页「设定」里下载的版本会自动填好
 DEVICE = "__DEV__"         # 这台电脑在列表里显示的名字
 
@@ -740,9 +740,11 @@ class Popup:
     MAX_H = 560
     TABS = (("all", "全部"), ("text", "文字"), ("image", "图片"), ("file", "文件"))
 
-    def __init__(self, tk, root, sh, device, on_pick, dark=False, on_files=None, clip_files=None, thumbs=None, on_pick_many=None):
+    def __init__(self, tk, root, sh, device, on_pick, dark=False, on_files=None, clip_files=None, thumbs=None, on_pick_many=None, on_save=None):
         self.tk, self.root, self.sh, self.device, self.on_pick = tk, root, sh, device, on_pick
         self.on_pick_many = on_pick_many
+        self.on_save = on_save
+        self.save_boxes = {}   # 第几张卡 → 「⬇ 存」按钮的位置
         self.marked = []       # 多选：勾了哪几条（照勾的顺序）
         self.thumbs = thumbs
         self.photos = {}       # id → PhotoImage（要留着，不然 Tk 会把图清掉）
@@ -887,7 +889,7 @@ class Popup:
                     nm = nm[:16] + "…"
                 pill(f"📎 发送 {nm}", lambda: self._files(self.copied), True)
             pill("📂 选文件…", lambda: self._files(None), False)
-        tk.Label(foot, text="Ctrl+点 / 空格 多选 · Enter 贴上 · Esc 关", bg=c["bg"], fg=c["ink2"], font=self.f_meta).pack(side="right")
+        tk.Label(foot, text="Ctrl+点 / 空格 多选 · Ctrl+S 存图 · Enter 贴上", bg=c["bg"], fg=c["ink2"], font=self.f_meta).pack(side="right")
         if self.on_files:
             tk.Label(box, text=("Ctrl+Enter 发送 copy 的文件 · " if self.copied else "在文件夹 Ctrl+C 文件再打开这里就能发 · ") + "Ctrl+O 选文件",
                      bg=c["bg"], fg=c["ink2"], font=self.f_meta).pack(fill="x", padx=16, pady=(0, 10), anchor="w")
@@ -900,6 +902,8 @@ class Popup:
         top.bind("<Tab>", lambda e: self._cycle_tab())
         top.bind("<BackSpace>", lambda e: self._set_query(self.query[:-1]))
         top.bind("<Key>", self._key)
+        if self.on_save:
+            top.bind("<Control-s>", lambda e: self._save())
         if self.on_files:
             top.bind("<Control-Return>", lambda e: self.copied and self._files(self.copied))
             top.bind("<Control-o>", lambda e: self._files(None))
@@ -948,6 +952,7 @@ class Popup:
             self.sel = max(0, len(self.items) - 1)
         cv.delete("all")
         self.boxes = []
+        self.save_boxes = {}
         W = self.W - 2
         y = 2
         if not self.items:
@@ -998,9 +1003,17 @@ class Popup:
             if kind == "image" and it.get("meta"):
                 meta = f"{it.get('meta')}   ·   " + meta
             cv.create_text(x0 + 44, ty + 6, text=meta, anchor="nw", fill=c["ink2"], font=self.f_meta)
+            right = x1 - 12
+            if kind == "image" and self.on_save:
+                sw_ = self.f_small.measure("⬇ 存") + 20
+                sy0, sy1 = ty + 1, ty + 6 + self.f_meta.metrics("linespace") + 6
+                self._round(cv, right - sw_, sy0, right, sy1, 8, fill=c["acc2"], outline="")
+                cv.create_text(right - sw_ // 2, (sy0 + sy1) // 2, text="⬇ 存", fill=c["acc"], font=self.f_small)
+                self.save_boxes[i] = (right - sw_, sy0, right, sy1)
+                right -= sw_ + 8
             if mine:
                 tw = self.f_meta.measure("这台") + 14
-                mx1, my0 = x1 - 12, ty + 4
+                mx1, my0 = right, ty + 4
                 self._round(cv, mx1 - tw, my0, mx1, my0 + self.f_meta.metrics("linespace") + 4, 6, fill=c["tag"], outline="")
                 cv.create_text(mx1 - tw // 2, my0 + 2, text="这台", anchor="n", fill=c["ink2"], font=self.f_meta)
             self.boxes.append((y0, y1))
@@ -1081,6 +1094,11 @@ class Popup:
     def _click(self, e):
         if e.state & 0x4:
             return
+        x, y = self.cv.canvasx(e.x), self.cv.canvasy(e.y)
+        for k, (bx0, by0, bx1, by1) in self.save_boxes.items():
+            if bx0 <= x <= bx1 and by0 <= y <= by1:
+                self._save([self.items[k]])
+                return
         i = self._at(e)
         if i >= 0:
             if self.marked:        # 多选中：一般点也是勾 / 取消
@@ -1104,6 +1122,20 @@ class Popup:
             self.marked.append(it["id"])
         self.sel = i
         self._render()
+
+    def _save(self, its=None):
+        """⬇ 存：勾了的图片（没勾就现在选的那张）存到 图片\\飞贴"""
+        if self.on_save is None:
+            return "break"
+        if its is None:
+            byid = {x["id"]: x for x in self.all}
+            its = [byid[i] for i in self.marked if i in byid] if self.marked else self.items[self.sel:self.sel + 1]
+        its = [x for x in its if x.get("kind") == "image"]
+        if not its:
+            return "break"
+        self.hide()
+        self.on_save(its)
+        return "break"
 
     def _enter(self):
         if self.marked:
@@ -1290,6 +1322,28 @@ def popup_main(win, cloud, sh):
                 log("✗ 多选贴不到：", e)
         threading.Thread(target=work, daemon=True).start()
 
+    def save_many(its):
+        """图片存到 图片\\飞贴，存好打开文件夹"""
+        def work():
+            paths = []
+            for i, x in enumerate(its):
+                try:
+                    q.put(("note", f"⬇ 存图中 {i + 1}/{len(its)} …"))
+                    paths.append(save_image_file(cloud, x))
+                except Exception as e:
+                    log("✗ 图存不到：", e)
+            if not paths:
+                q.put(("note", "✗ 图存不到"))
+                return
+            q.put(("note", f"✓ {len(paths)} 张存在 图片\\飞贴"))
+            log("⬇ 存图", len(paths), "张")
+            try:
+                import subprocess
+                subprocess.Popen(["explorer", "/select,", paths[-1]])
+            except Exception:
+                pass
+        threading.Thread(target=work, daemon=True).start()
+
     def send_files(paths):
         if paths is None:
             from tkinter import filedialog
@@ -1351,7 +1405,7 @@ def popup_main(win, cloud, sh):
             time.sleep(8)
     threading.Thread(target=prefetch, daemon=True).start()
 
-    pop = Popup(tk, root, sh, cloud.device, pick, win.dark_mode(), on_files=send_files, clip_files=win.get_files, thumbs=thumbs, on_pick_many=pick_many)
+    pop = Popup(tk, root, sh, cloud.device, pick, win.dark_mode(), on_files=send_files, clip_files=win.get_files, thumbs=thumbs, on_pick_many=pick_many, on_save=save_many)
 
     def poll():
         try:

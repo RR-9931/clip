@@ -1033,6 +1033,16 @@ public class SettingsActivity extends Activity {
             bd.setEllipsize(TextUtils.TruncateAt.END);
             if (it.isImage()) bd.setPadding(0, dp(8), 0, 0);
             c.addView(bd);
+            if (it.isImage()) {
+                TextView sv = text("⬇ 存到相册", 13, cAcc);
+                sv.setPadding(dp(12), dp(6), dp(12), dp(6));
+                sv.setBackground(ripple(KbTheme.alpha(cAcc, 12), dp(14)));
+                LinearLayout.LayoutParams slp = new LinearLayout.LayoutParams(-2, -2);
+                slp.setMargins(0, dp(8), 0, 0);
+                sv.setLayoutParams(slp);
+                sv.setOnClickListener(v -> saveImage(it));
+                c.addView(sv);
+            }
             boolean mine = cloud.device().equals(it.device);
             TextView meta = text(devIcon(it.device) + " " + it.device + (mine ? " · 这台" : "") + " · " + ago(it.createdAt), 12, cInk2);
             meta.setPadding(0, dp(6), 0, 0);
@@ -1092,16 +1102,7 @@ public class SettingsActivity extends Activity {
             String op = opts[w];
             if (op.equals("复制") || op.equals("下载并打开")) copyItem(it);
             else if (op.equals("只存到「下载」")) Files.download(this, it, false, fileMsg());
-            else if (op.equals("存到相册")) new Thread(() -> {
-                String m;
-                try {
-                    Object[] r = cloud.blob(it.id);
-                    Img.saveToGallery(this, (byte[]) r[1], (String) r[0], "feitie_" + it.id + "." + Img.ext((String) r[0]));
-                    m = "✓ 存进相册 Pictures/飞贴";
-                } catch (Exception e) { m = "✗ " + e.getMessage(); }
-                final String mm = m;
-                main.post(() -> toast(mm));
-            }).start();
+            else if (op.equals("存到相册")) saveImage(it);
             else new Thread(() -> {
                 try { cloud.delete(it.id); } catch (Exception ignored) { }
                 main.post(() -> { clipItems.remove(it); renderClips(); });
@@ -1154,6 +1155,21 @@ public class SettingsActivity extends Activity {
     // =================================================================
     // 选图片 / 权限
     // =================================================================
+
+    /** 图片存进相册（Pictures/飞贴） */
+    private void saveImage(Cloud.Item it) {
+        toast("⬇ 下载中…");
+        new Thread(() -> {
+            String m;
+            try {
+                Object[] r = cloud.blob(it.id);
+                Img.saveToGallery(this, (byte[]) r[1], (String) r[0], "feitie_" + it.id + "." + Img.ext((String) r[0]));
+                m = "✓ 存进相册 Pictures/飞贴";
+            } catch (Exception e) { m = "✗ " + e.getMessage(); }
+            final String mm = m;
+            main.post(() -> toast(mm));
+        }).start();
+    }
 
     private Files.Msg fileMsg() {
         return (m, done) -> main.post(() -> {

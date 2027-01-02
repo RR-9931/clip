@@ -1060,6 +1060,11 @@ public class FeitieIME extends InputMethodService {
                 t.setLayoutParams(new LinearLayout.LayoutParams(0, dp(72), 1f));
                 t.setGravity(Gravity.CENTER_VERTICAL);
                 wrap.addView(t);
+                if (!clipSel) {
+                    // ⬇ 直接存进相册
+                    wrap.addView(iconBtn(R.drawable.ic_download, false, false, 22, v -> { tap(); fetchImage(it, true); }, null),
+                            new LinearLayout.LayoutParams(dp(48), dp(72)));
+                }
                 t.setTag(wrap);
             }
             List<Smart.Act> acts = it.isText() ? Smart.detect(it.content) : new ArrayList<>();
@@ -1102,15 +1107,53 @@ public class FeitieIME extends InputMethodService {
             TextView paste = chip(selIds.isEmpty() ? "贴上" : "贴上 " + selIds.size() + " 个", true, v -> { tap(); pasteSelected(false); }, null);
             br.addView(paste, new LinearLayout.LayoutParams(0, dp(40), 1f));
             if (nImg > 0) {
-                TextView share = chip("分享 " + nImg + " 张图…", false, v -> { tap(); pasteSelected(true); }, null);
+                TextView share = chip("分享 " + nImg + " 张…", false, v -> { tap(); pasteSelected(true); }, null);
                 LinearLayout.LayoutParams slp = new LinearLayout.LayoutParams(0, dp(40), 1f);
                 slp.setMargins(dp(6), 0, 0, 0);
                 br.addView(share, slp);
+                TextView save = chip("⬇ 存 " + nImg + " 张", false, v -> { tap(); saveSelected(); }, null);
+                LinearLayout.LayoutParams vlp = new LinearLayout.LayoutParams(0, dp(40), 1f);
+                vlp.setMargins(dp(6), 0, 0, 0);
+                br.addView(save, vlp);
             }
             panelBox.addView(br);
             return;
         }
-        panelBox.addView(bottomRow(label("点 = 贴上 · 长按 = 放进剪贴板 / 存相册 · 文件点 = 存到下载")));
+        panelBox.addView(bottomRow(label("点 = 贴上 · ⬇ = 存相册 · 长按文字 = 放进剪贴板 · 文件点 = 存到下载")));
+    }
+
+    /** 多选里的图片全部存进相册（Pictures/飞贴） */
+    private void saveSelected() {
+        final List<Cloud.Item> imgs = new ArrayList<>();
+        for (Long id : selIds) for (Cloud.Item x : items) if (x.id == id && x.isImage()) { imgs.add(x); break; }
+        clipSel = false;
+        selIds.clear();
+        renderPanel();
+        if (imgs.isEmpty()) return;
+        setStatus("存相册中… 0/" + imgs.size(), false);
+        bg.execute(() -> {
+            int ok = 0;
+            String err = null;
+            for (Cloud.Item it : imgs) {
+                try {
+                    Object[] r = cloud.blob(it.id);
+                    String mime = (String) r[0];
+                    Img.saveToGallery(this, (byte[]) r[1], mime, "feitie_img" + it.id + "." + Img.ext(mime));
+                    ok++;
+                    final int n = ok;
+                    main.post(() -> setStatus("存相册中… " + n + "/" + imgs.size(), false));
+                } catch (Exception e) { err = e.getMessage(); }
+            }
+            final int fok = ok;
+            final String fe = err;
+            main.post(() -> {
+                if (fe != null && fok == 0) setStatus("✗ 存不到：" + fe, true);
+                else {
+                    setStatus("✓ " + fok + " 张存进相册 Pictures/飞贴" + (fe != null ? "（有几张失败）" : ""), false);
+                    Toast.makeText(this, "✓ " + fok + " 张存进相册", Toast.LENGTH_SHORT).show();
+                }
+            });
+        });
     }
 
     /**
@@ -2972,7 +3015,7 @@ public class FeitieIME extends InputMethodService {
                 String name = "img" + it.id + "." + Img.ext(mime);
                 if (save) {
                     Img.saveToGallery(this, data, mime, "feitie_" + name);
-                    main.post(() -> setStatus("✓ 存进相册 Pictures/飞贴", false));
+                    main.post(() -> { setStatus("✓ 存进相册 Pictures/飞贴", false); Toast.makeText(this, "✓ 存进相册", Toast.LENGTH_SHORT).show(); });
                     return;
                 }
                 final File f = Img.shareFile(this, name, data);
